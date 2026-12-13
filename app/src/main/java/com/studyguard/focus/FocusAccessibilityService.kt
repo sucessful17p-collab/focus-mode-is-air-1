@@ -164,7 +164,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (isHomeApp(pkg)) {
             if (lastPackage.isNotEmpty() && lastPackage != pkg) maybeShow("zoro", now)
         } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastPackage) {
-            maybeShow("luffy", now)
+            maybeShow("zoro", now)
         }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
     }
@@ -213,7 +213,19 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun showCard(who: String) {
         if (card != null) return
         if (who == "kanao") {
-            showShortsBlocker()
+            showFullScreenReminderVideo(
+                "kanao_shorts.mp4",
+                "Kanao says:",
+                "You know that if you play, you play to win. Why distract yourself?"
+            )
+            return
+        }
+        if (who == "zoro") {
+            showFullScreenReminderVideo(
+                "zoro_distraction.mp4",
+                "Zoro says:",
+                "No, you cannot defeat Tanishq-sama. You know what you have to do: study."
+            )
             return
         }
         currentWho = who
@@ -284,14 +296,14 @@ class FocusAccessibilityService : AccessibilityService() {
         } catch (_: Exception) { card = null }
     }
 
-    private fun showShortsBlocker() {
-        currentWho = "kanao"
+    private fun showFullScreenReminderVideo(assetName: String, heading: String, message: String) {
+        currentWho = if (assetName == "kanao_shorts.mp4") "kanao" else "zoro"
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
 
         val headline = TextView(this).apply {
-            text = "Kanao says:"
+            text = heading
             setTextColor(Color.WHITE)
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
@@ -302,7 +314,7 @@ class FocusAccessibilityService : AccessibilityService() {
         root.addView(headline, FrameLayout.LayoutParams(-1, 112, Gravity.TOP))
 
         val quote = TextView(this).apply {
-            text = "You know that if you play, you play to win. Why distract yourself?"
+            text = message
             setTextColor(Color.WHITE)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
@@ -344,9 +356,8 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             card = root
             (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
-            speak("You know that if you play, you play to win. Why distract yourself?")
-            val file = java.io.File(cacheDir, "kanao_shorts.mp4")
-            if (!file.exists()) assets.open("kanao_shorts.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            val file = java.io.File(cacheDir, assetName)
+            if (!file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             video.setVideoURI(Uri.fromFile(file))
             video.setOnPreparedListener { player ->
                 if (android.os.Build.VERSION.SDK_INT >= 23) player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
