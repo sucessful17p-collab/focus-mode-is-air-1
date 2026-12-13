@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -103,7 +104,7 @@ class PdfStudyActivity : Activity() {
         body.addView(pages)
         val scroll = ScrollView(this).apply { setBackgroundColor(Color.WHITE); isFillViewport = true }
         pdfView = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.WHITE) }
-        scroll.addView(pdfView, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(pdfView, ViewGroup.LayoutParams(-1, -2))
         body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         quizStatus = TextView(this).apply {
             text = "Preparing questions from the PDF text…"

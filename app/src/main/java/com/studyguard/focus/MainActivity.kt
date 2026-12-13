@@ -111,7 +111,7 @@ class MainActivity : Activity() {
                 web.evaluateJavascript("window.pdfPicked(${org.json.JSONObject.quote(name)})", null)
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
                 startActivityForResult(Intent(this, PdfStudyActivity::class.java).apply {
-                    data = uri
+                    setData(uri)
                     putExtra(PdfStudyActivity.EXTRA_NAME, name)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }, 42)
