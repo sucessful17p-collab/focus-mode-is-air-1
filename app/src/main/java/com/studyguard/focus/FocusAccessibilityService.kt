@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -33,7 +34,7 @@ class FocusAccessibilityService : AccessibilityService() {
     companion object { const val ACTION_SESSION_CHANGED = "com.studyguard.focus.SESSION_CHANGED" }
     private data class Reminder(val name: String, val message: String, val imageUrl: String, val emoji: String, val tint: Int)
     private val handler = Handler(Looper.getMainLooper())
-    private var card: LinearLayout? = null
+    private var card: View? = null
     private var lastPackage = ""
     private var lastReminder = ""
     private var lastShownAt = 0L
