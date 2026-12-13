@@ -25,6 +25,8 @@ class PdfStudyActivity : Activity() {
     companion object {
         const val EXTRA_NAME = "pdf_name"
         const val EXTRA_MINUTES = "study_minutes"
+        const val EXTRA_ACTIVE_INTERVALS = "pdf_active_intervals"
+        const val EXTRA_URI = "pdf_uri"
         private const val BG = 0xFF10131B.toInt()
         private const val PANEL = 0xFF191E29.toInt()
         private const val MINT = 0xFFB5F2D2.toInt()
@@ -46,6 +48,7 @@ class PdfStudyActivity : Activity() {
     private var selectedAnswer: String? = null
     private var accumulatedMs = 0L
     private var resumedAt = 0L
+    private val activeIntervals = mutableListOf<Long>()
     private lateinit var quizButton: Button
     private lateinit var quizStatus: TextView
 
@@ -182,7 +185,7 @@ class PdfStudyActivity : Activity() {
         runOnUiThread {
             if (isFinishing || !::quizButton.isInitialized) return@runOnUiThread
             quizButton.isEnabled = true
-            quizStatus.text = if (questions.size >= 3) "Quiz ready · 3 questions based on your PDF" else "This PDF needs selectable text and enough detail for a quiz. Scanned PDFs aren't supported yet."
+            quizStatus.text = if (questions.size >= 3) "Quiz ready · pass mark 3/3. Wrong answers can be retried; reopen this PDF for a fresh question set." else "This PDF needs selectable text and enough detail for a quiz. Scanned PDFs aren't supported yet."
         }
     }
 
@@ -198,6 +201,7 @@ class PdfStudyActivity : Activity() {
     private fun showQuestion() {
         body.removeAllViews()
         body.addView(TextView(this).apply { text = "PDF CHECK-IN  ·  ${questionIndex + 1} / ${questions.size}"; setTextColor(MINT); textSize = 13f; setPadding(0, 0, 0, 18) })
+        body.addView(TextView(this).apply { text = "Pass mark: 3/3 correct. Wrong answers can be retried; reopen this PDF for a fresh set."; setTextColor(0xFF9AA4B5.toInt()); textSize = 12f; setPadding(0, 0, 0, 12) })
         body.addView(TextView(this).apply { text = questions[questionIndex].prompt; setTextColor(Color.WHITE); textSize = 19f; setPadding(0, 8, 0, 20) })
         selectedAnswer = null
         val choices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -241,8 +245,14 @@ class PdfStudyActivity : Activity() {
         body.addView(TextView(this).apply { text = "PDF understood ✓"; setTextColor(MINT); textSize = 27f; gravity = Gravity.CENTER; setPadding(4, 18, 4, 10) })
         body.addView(TextView(this).apply { text = "You got all ${questions.size} questions right. This PDF is complete."; setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER; setPadding(10, 8, 10, 24) })
         body.addView(button("Done") {
-            val elapsed = accumulatedMs + if (resumedAt > 0) System.currentTimeMillis() - resumedAt else 0L
-            setResult(RESULT_OK, intent.putExtra(EXTRA_NAME, pdfTitle).putExtra(EXTRA_MINUTES, (elapsed / 60_000L).toInt()))
+            val completedAt = System.currentTimeMillis()
+            val elapsed = accumulatedMs + if (resumedAt > 0) completedAt - resumedAt else 0L
+            val intervals = activeIntervals.toMutableList()
+            if (resumedAt > 0 && completedAt > resumedAt) { intervals += resumedAt; intervals += completedAt }
+            setResult(RESULT_OK, intent.putExtra(EXTRA_NAME, pdfTitle)
+                .putExtra(EXTRA_MINUTES, (elapsed / 60_000L).toInt())
+                .putExtra(EXTRA_URI, uri.toString())
+                .putExtra(EXTRA_ACTIVE_INTERVALS, intervals.toLongArray()))
             finish()
         }, LinearLayout.LayoutParams(-1, 54))
         setContentView(body)
@@ -258,7 +268,15 @@ class PdfStudyActivity : Activity() {
     private fun rounded(color: Int) = android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadius = dp(15).toFloat(); setStroke(dp(1), 0xFF3B4352.toInt()) }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    override fun onPause() { super.onPause(); if (resumedAt > 0) { accumulatedMs += System.currentTimeMillis() - resumedAt; resumedAt = 0 } }
+    override fun onPause() {
+        super.onPause()
+        if (resumedAt > 0) {
+            val endedAt = System.currentTimeMillis()
+            accumulatedMs += endedAt - resumedAt
+            if (endedAt > resumedAt) { activeIntervals += resumedAt; activeIntervals += endedAt }
+            resumedAt = 0
+        }
+    }
     override fun onResume() { super.onResume(); if (resumedAt == 0L) resumedAt = System.currentTimeMillis() }
     override fun onDestroy() {
         try { renderer?.close() } catch (_: Exception) { }

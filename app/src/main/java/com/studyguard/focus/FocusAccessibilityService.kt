@@ -65,7 +65,7 @@ class FocusAccessibilityService : AccessibilityService() {
                     dismissCard()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
-                        val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putLong("session_ends_at", 0L)
+                        val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
                         edit.commit()
                         scheduleSessionExpiry()
                     }
@@ -122,6 +122,8 @@ class FocusAccessibilityService : AccessibilityService() {
                 val endedAt = current.getLong("session_ends_at", System.currentTimeMillis())
                 current.edit().putBoolean("monitoring", false)
                     .putLong("session_ends_at", 0L)
+                    .putLong("session_completed_start", current.getLong("session_started_at", 0L))
+                    .putLong("session_started_at", 0L)
                     .putBoolean("session_completion_pending", true)
                     .putLong("completed_session_end", endedAt)
                     .putInt("completed_session_minutes", current.getInt("session_minutes", 25))

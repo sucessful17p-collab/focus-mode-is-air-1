@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.security.MessageDigest
 import java.util.Date
 import java.util.Locale
 import android.webkit.JavascriptInterface
@@ -71,7 +72,7 @@ class MainActivity : Activity() {
         val duration = prefs.getInt("session_minutes", 25)
         val remaining = ((prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
         val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled() && remaining > 0
-        if (!active) prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
+        if (!active) prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
         web.evaluateJavascript("window.setSessionDuration && window.setSessionDuration($duration); window.monitoringState && window.monitoringState($active,$remaining)", null)
         val completed = getSharedPreferences("study", MODE_PRIVATE).getString("completed_pdfs", "[]") ?: "[]"
         web.evaluateJavascript("window.loadCompleted && window.loadCompleted($completed)", null)
@@ -86,7 +87,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                 if (!enabled) {
-                    prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
+                prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
                     sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                     Toast.makeText(this@MainActivity, "Study reminders paused", Toast.LENGTH_SHORT).show()
                     web.evaluateJavascript("window.monitoringState(false)", null)
@@ -98,9 +99,11 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 val sessionMinutes = minutes.coerceIn(5, 180)
+                val startedAt = System.currentTimeMillis()
                 prefs.edit().putBoolean("monitoring", true)
                     .putInt("session_minutes", sessionMinutes)
-                    .putLong("session_ends_at", System.currentTimeMillis() + sessionMinutes * 60_000L)
+                    .putLong("session_started_at", startedAt)
+                    .putLong("session_ends_at", startedAt + sessionMinutes * 60_000L)
                     .putBoolean("session_completion_pending", false).putLong("completed_session_end", 0L).apply()
                 sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                 Toast.makeText(this@MainActivity, "On-device study reminders are active. WhatsApp is exempt.", Toast.LENGTH_LONG).show()
@@ -136,37 +139,98 @@ class MainActivity : Activity() {
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
         val pending = focus.getBoolean("session_completion_pending", false)
         val endAt = if (pending) focus.getLong("completed_session_end", 0L) else focus.getLong("session_ends_at", 0L)
+        val startAt = if (pending) focus.getLong("session_completed_start", 0L) else focus.getLong("session_started_at", 0L)
         val dueNow = focus.getBoolean("monitoring", false) && endAt > 0L && endAt <= System.currentTimeMillis()
         if (!pending && !dueNow) return false
 
         val duration = if (pending) focus.getInt("completed_session_minutes", 25) else focus.getInt("session_minutes", 25)
         focus.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L)
-            .putBoolean("session_completion_pending", false).putLong("completed_session_end", 0L).apply()
+            .putLong("session_started_at", 0L).putBoolean("session_completion_pending", false)
+            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).apply()
         val study = getSharedPreferences("study", MODE_PRIVATE)
         if (endAt <= study.getLong("last_awarded_session_end", 0L)) return false
 
         val day = todayKey(endAt)
-        val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet().apply { add(day) }
+        val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet()
+        if (duration >= 15) activeDays.add(day)
         val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
         val sessions = try { JSONObject(study.getString("daily_sessions", "{}")) } catch (_: Exception) { JSONObject() }
         minutes.put(day, minutes.optInt(day, 0) + duration.coerceAtLeast(0))
         sessions.put(day, sessions.optInt(day, 0) + 1)
+        val intervals = try { JSONArray(study.getString("focus_intervals", "[]")) } catch (_: Exception) { JSONArray() }
+        val recent = JSONArray()
+        val cutoff = endAt - 90L * 24 * 60 * 60 * 1000
+        for (i in 0 until intervals.length()) {
+            val interval = intervals.optJSONObject(i) ?: continue
+            if (interval.optLong("end", 0L) >= cutoff) recent.put(interval)
+        }
+        if (startAt > 0L && endAt > startAt) recent.put(JSONObject().put("start", startAt).put("end", endAt))
         study.edit().putStringSet("active_study_days", activeDays)
             .putString("daily_minutes", minutes.toString()).putString("daily_sessions", sessions.toString())
-            .putInt("xp", study.getInt("xp", 0) + 25)
+            .putString("focus_intervals", recent.toString())
+            .putInt("xp", study.getInt("xp", 0) + duration.coerceAtLeast(0))
             .putInt("finished_sessions", study.getInt("finished_sessions", 0) + 1)
             .putLong("last_awarded_session_end", endAt).apply()
         return true
     }
 
-    private fun awardQuizXp(studyMinutes: Int) {
+    private fun awardQuizXp(studyMinutes: Int, pdfUri: Uri?, pdfIntervals: LongArray?) {
         val study = getSharedPreferences("study", MODE_PRIVATE)
         val day = todayKey()
         val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
-        minutes.put(day, minutes.optInt(day, 0) + studyMinutes.coerceAtLeast(0))
-        study.edit().putInt("xp", study.getInt("xp", 0) + 10)
+        val creditedMinutes = distinctPdfMinutes(studyMinutes, pdfIntervals, study)
+        minutes.put(day, minutes.optInt(day, 0) + creditedMinutes)
+        val identity = pdfContentId(pdfUri)
+        val rewarded = study.getStringSet("quiz_rewarded_pdf_ids", emptySet()).orEmpty().toMutableSet()
+        val firstPass = identity.isNotEmpty() && rewarded.add(identity)
+        study.edit().putInt("xp", study.getInt("xp", 0) + creditedMinutes + if (firstPass) 10 else 0)
             .putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1)
-            .putString("daily_minutes", minutes.toString()).apply()
+            .putString("daily_minutes", minutes.toString()).putStringSet("quiz_rewarded_pdf_ids", rewarded).apply()
+    }
+
+    private fun pdfContentId(uri: Uri?): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        if (uri == null) return ""
+        try {
+            val input = contentResolver.openInputStream(uri)
+            if (input != null) input.use { stream ->
+                val buffer = ByteArray(8192)
+                while (true) { val count = stream.read(buffer); if (count <= 0) break; digest.update(buffer, 0, count) }
+            } else digest.update(uri.toString().toByteArray())
+        } catch (_: Exception) { digest.update(uri.toString().toByteArray()) }
+        return digest.digest().joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xff) }
+    }
+
+    private fun distinctPdfMinutes(studyMinutes: Int, pdfIntervals: LongArray?, study: android.content.SharedPreferences): Int {
+        val pdfPairs = mutableListOf<Pair<Long, Long>>()
+        if (pdfIntervals != null) for (i in 0 until pdfIntervals.size - 1 step 2) {
+            val start = pdfIntervals[i]; val end = pdfIntervals[i + 1]
+            if (end > start) pdfPairs += start to end
+        }
+        if (pdfPairs.isEmpty()) return studyMinutes.coerceAtLeast(0)
+        val focusPairs = mutableListOf<Pair<Long, Long>>()
+        val history = try { JSONArray(study.getString("focus_intervals", "[]")) } catch (_: Exception) { JSONArray() }
+        for (i in 0 until history.length()) {
+            val row = history.optJSONObject(i) ?: continue
+            val start = row.optLong("start", 0L); val end = row.optLong("end", 0L)
+            if (end > start) focusPairs += start to end
+        }
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        if (focus.getBoolean("monitoring", false)) {
+            val start = focus.getLong("session_started_at", 0L)
+            val end = minOf(System.currentTimeMillis(), focus.getLong("session_ends_at", System.currentTimeMillis()))
+            if (start > 0L && end > start) focusPairs += start to end
+        } else if (focus.getBoolean("session_completion_pending", false)) {
+            val start = focus.getLong("session_completed_start", 0L)
+            val end = focus.getLong("completed_session_end", 0L)
+            if (start > 0L && end > start) focusPairs += start to end
+        }
+        var pdfMs = 0L; var overlapMs = 0L
+        for ((pStart, pEnd) in pdfPairs) {
+            pdfMs += pEnd - pStart
+            for ((fStart, fEnd) in focusPairs) overlapMs += (minOf(pEnd, fEnd) - maxOf(pStart, fStart)).coerceAtLeast(0L)
+        }
+        return ((pdfMs - overlapMs).coerceAtLeast(0L) / 60_000L).toInt()
     }
 
     private fun studyStatsJson(): String {
@@ -187,7 +251,7 @@ class MainActivity : Activity() {
         val player = VideoView(this)
         layer.addView(player, FrameLayout.LayoutParams(-1, -1))
         val heading = TextView(this).apply {
-            text = "Focus session complete!  +25 XP"
+            text = "Focus session complete!"
             setTextColor(Color.WHITE); textSize = 23f; gravity = Gravity.CENTER
             setPadding(18, 20, 18, 20)
             background = GradientDrawable().apply { setColor(0xBB10131B.toInt()); cornerRadius = 20f }
@@ -248,7 +312,8 @@ class MainActivity : Activity() {
             val completed = try { JSONArray(prefs.getString("completed_pdfs", "[]")) } catch (_: Exception) { JSONArray() }
             completed.put(JSONObject().put("name", name).put("minutes", minutes))
             prefs.edit().putString("completed_pdfs", completed.toString()).apply()
-            awardQuizXp(minutes)
+            val pdfUri = data?.getStringExtra(PdfStudyActivity.EXTRA_URI)?.let { Uri.parse(it) } ?: data?.data
+            awardQuizXp(minutes, pdfUri, data?.getLongArrayExtra(PdfStudyActivity.EXTRA_ACTIVE_INTERVALS))
             web.evaluateJavascript("window.pdfCompleted(${org.json.JSONObject.quote(name)},$minutes)", null)
             web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
         }
