@@ -1,11 +1,14 @@
 package com.studyguard.focus
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.ComponentName
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -17,6 +20,12 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import android.widget.LinearLayout
+import android.widget.EditText
+import android.os.Handler
+import android.os.Looper
+import android.Manifest
+import android.content.ContentValues
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,6 +46,15 @@ class MainActivity : Activity() {
     private var speech: TextToSpeech? = null
     private var speechReady = false
     private var pendingSpeech: String? = null
+    private var recorder: MediaRecorder? = null
+    private var recordingDialog: AlertDialog? = null
+    private var recordingPath: File? = null
+    private var recordingCapsule = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val recordPermissionRequest = 73
+    private val videoNoteRequest = 74
+    private var videoCapsule = false
+    private var notePlayer: MediaPlayer? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         speech = TextToSpeech(applicationContext) { status ->
@@ -83,6 +101,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun completeFocusSession() = runOnUiThread { syncWebState() }
+        @JavascriptInterface fun recordPastNote(capsule: Boolean) = runOnUiThread { chooseNoteType(capsule) }
+        @JavascriptInterface fun playPastNote() = runOnUiThread { playSavedNote() }
+        @JavascriptInterface fun playTimeCapsule() = runOnUiThread { playSavedNote(true) }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -134,6 +155,92 @@ class MainActivity : Activity() {
     }
 
     private fun todayKey(time: Long = System.currentTimeMillis()): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
+
+    private fun totalStudyMinutes(): Int {
+        val values = try { JSONObject(getSharedPreferences("study", MODE_PRIVATE).getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+        var total = 0
+        val keys = values.keys()
+        while (keys.hasNext()) total += values.optInt(keys.next(), 0)
+        return total
+    }
+
+    private fun notePrefs() = getSharedPreferences("past_me", MODE_PRIVATE)
+    private fun chooseNoteType(capsule: Boolean) {
+        if (capsule && totalStudyMinutes() < 3000) { Toast.makeText(this, "Your time capsule unlocks after 50 study hours.", Toast.LENGTH_LONG).show(); return }
+        AlertDialog.Builder(this).setTitle(if (capsule) "Record your time capsule" else "Leave a note for future you")
+            .setMessage(if (capsule) "This stays locked until your study time reaches 50 hours." else "A quick note, in your own voice, for a future moment. Up to 10 seconds.")
+            .setItems(arrayOf("Record a 10-second voice note", "Record a 10-second video note")) { _, which ->
+                recordingCapsule = capsule
+                if (which == 0) {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordPermissionRequest)
+                    else startVoiceRecording()
+                } else {
+                    videoCapsule = capsule
+                    val intent = Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE).putExtra("android.intent.extra.durationLimit", 10)
+                    try { startActivityForResult(intent, videoNoteRequest) } catch (_: Exception) { Toast.makeText(this, "No camera app is available.", Toast.LENGTH_SHORT).show() }
+                }
+            }.setNegativeButton("Not now", null).show()
+    }
+
+    private fun startVoiceRecording() {
+        val temp = File(cacheDir, "past_me_${System.currentTimeMillis()}.m4a")
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 20, 32, 8) }
+        val hint = TextView(this).apply { text = "Say something kind to your future self. Recording stops after 10 seconds."; textSize = 15f }
+        val record = Button(this).apply { text = "Start 10-second recording"; isAllCaps = false }
+        box.addView(hint); box.addView(record)
+        recordingDialog = AlertDialog.Builder(this).setTitle(if (recordingCapsule) "Your 50-hour time capsule" else "Past Me to Present Me")
+            .setView(box).setNegativeButton("Cancel") { _, _ -> stopVoiceRecording(false) }.create()
+        record.setOnClickListener {
+            record.isEnabled = false
+            try {
+                val media = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
+                recorder = media
+                recordingPath = temp
+                media.setAudioSource(MediaRecorder.AudioSource.MIC)
+                media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                media.setMaxDuration(10_000)
+                media.setOutputFile(temp.absolutePath)
+                media.setOnInfoListener { _, what, _ -> if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) stopVoiceRecording(true) }
+                media.prepare(); media.start(); hint.text = "Recording… speak now."
+                handler.postDelayed({ stopVoiceRecording(true) }, 10_000)
+            } catch (_: Exception) { stopVoiceRecording(false); Toast.makeText(this, "Couldn't start recording.", Toast.LENGTH_SHORT).show() }
+        }
+        recordingDialog?.show()
+    }
+
+    private fun stopVoiceRecording(save: Boolean) {
+        handler.removeCallbacksAndMessages(null)
+        val media = recorder; recorder = null
+        try { media?.stop() } catch (_: Exception) { }
+        try { media?.release() } catch (_: Exception) { }
+        val temp = recordingPath; recordingPath = null
+        if (save && temp != null && temp.exists() && temp.length() > 0) {
+            val target = File(filesDir, if (recordingCapsule) "time_capsule.m4a" else "past_me_note.m4a")
+            temp.copyTo(target, overwrite = true)
+            notePrefs().edit().putString(if (recordingCapsule) "capsule" else "note", target.absolutePath).apply()
+            Toast.makeText(this, if (recordingCapsule) "Time capsule saved and locked until 50 study hours." else "Your note is ready for a future you.", Toast.LENGTH_LONG).show()
+            syncWebState()
+        } else { temp?.delete() }
+        recordingDialog?.dismiss(); recordingDialog = null
+    }
+
+    private fun playSavedNote(capsule: Boolean = false) {
+        if (capsule && totalStudyMinutes() < 3000) { Toast.makeText(this, "Keep going — this opens after 50 study hours.", Toast.LENGTH_LONG).show(); return }
+        val path = notePrefs().getString(if (capsule) "capsule" else "note", null)
+        if (path.isNullOrBlank() || !File(path).exists()) { Toast.makeText(this, "Record a note to future you first.", Toast.LENGTH_SHORT).show(); return }
+        val file = File(path)
+        if (file.extension.equals("mp4", true)) {
+            val layer = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+            val player = VideoView(this)
+            layer.addView(player, FrameLayout.LayoutParams(-1, -1))
+            val close = Button(this).apply { text = "Back"; setOnClickListener { player.stopPlayback(); root.removeView(layer) } }
+            layer.addView(close, FrameLayout.LayoutParams(-1, 58, Gravity.BOTTOM).apply { leftMargin = 24; rightMargin = 24; bottomMargin = 24 })
+            root.addView(layer, FrameLayout.LayoutParams(-1, -1)); player.setVideoURI(Uri.fromFile(file)); player.setOnPreparedListener { it.isLooping = false; player.start() }; return
+        }
+        try { notePlayer?.release(); notePlayer = MediaPlayer().apply { setDataSource(path); setOnCompletionListener { it.release(); notePlayer = null }; prepare(); start() } }
+        catch (_: Exception) { Toast.makeText(this, "Couldn't play your note.", Toast.LENGTH_SHORT).show() }
+    }
 
     private fun finalizeCompletedSession(): Boolean {
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
@@ -242,7 +349,10 @@ class MainActivity : Activity() {
             .put("passedQuizzes", study.getInt("passed_quizzes", 0))
             .put("activeDays", activeDays)
             .put("dailyMinutes", JSONObject(study.getString("daily_minutes", "{}")))
-            .put("dailySessions", JSONObject(study.getString("daily_sessions", "{}"))).toString()
+            .put("dailySessions", JSONObject(study.getString("daily_sessions", "{}")))
+            .put("totalStudyMinutes", totalStudyMinutes())
+            .put("hasPastNote", !notePrefs().getString("note", null).isNullOrBlank())
+            .put("hasTimeCapsule", !notePrefs().getString("capsule", null).isNullOrBlank()).toString()
     }
 
     private fun showSessionCelebration() {
@@ -258,12 +368,13 @@ class MainActivity : Activity() {
         }
         layer.addView(heading, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { leftMargin = 20; rightMargin = 20; topMargin = 34 })
         val done = Button(this).apply {
-            text = "Continue"
+            text = "Continue · leave a note for future you"
             isAllCaps = false
             setOnClickListener {
                 cheerPlayer?.stopPlayback()
                 cheerLayer?.let(root::removeView)
                 cheerPlayer = null; cheerLayer = null
+                chooseNoteType(false)
             }
         }
         layer.addView(done, FrameLayout.LayoutParams(-1, 58, Gravity.BOTTOM).apply { leftMargin = 30; rightMargin = 30; bottomMargin = 30 })
@@ -289,9 +400,27 @@ class MainActivity : Activity() {
         }
     }
     @Deprecated("Legacy result callback used for broad Android compatibility")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == recordPermissionRequest) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
+            else Toast.makeText(this, "Microphone permission is needed to record a voice note.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Legacy result callback used for broad Android compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 41 && resultCode == RESULT_OK) {
+        if (requestCode == videoNoteRequest && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) try {
+                val file = File(filesDir, if (videoCapsule) "time_capsule.mp4" else "past_me_note.mp4")
+                contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                notePrefs().edit().putString(if (videoCapsule) "capsule" else "note", file.absolutePath).apply()
+                Toast.makeText(this, if (videoCapsule) "Time capsule saved and locked until 50 study hours." else "Your video note is ready for a future you.", Toast.LENGTH_LONG).show()
+                syncWebState()
+            } catch (_: Exception) { Toast.makeText(this, "Couldn't save that video note.", Toast.LENGTH_SHORT).show() }
+        } else if (requestCode == 41 && resultCode == RESULT_OK) {
             val uri: Uri? = data?.data
             if (uri != null) {
                 val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -329,6 +458,8 @@ class MainActivity : Activity() {
         cheerPlayer = null; cheerLayer = null
         speech?.stop()
         speech?.shutdown()
+        notePlayer?.release(); notePlayer = null
+        try { recorder?.release() } catch (_: Exception) { }
         super.onDestroy()
     }
 }
