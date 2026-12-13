@@ -8,6 +8,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".PdfStudyActivity" android:exported="false" />
+        <activity android:name=".StudyVideoActivity" android:exported="false" />
         <service
             android:name=".FocusAccessibilityService"
             android:label="StudyGuard focus reminders"

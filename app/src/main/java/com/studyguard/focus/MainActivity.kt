@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,8 +17,15 @@ import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private var speech: TextToSpeech? = null
+    private var speechReady = false
+    private var pendingSpeech: String? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        speech = TextToSpeech(applicationContext) { status ->
+            speechReady = status == TextToSpeech.SUCCESS
+            pendingSpeech?.let { speakReminder(it) }
+        }
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -50,6 +58,8 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.loadCompleted && window.loadCompleted($completed)", null)
     }
     inner class Bridge {
+        @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
+        @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -86,10 +96,15 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))) }
-                catch (_: Exception) { Toast.makeText(this@MainActivity, "No app can open this video link", Toast.LENGTH_SHORT).show() }
+                try { startActivity(Intent(this@MainActivity, StudyVideoActivity::class.java).putExtra(StudyVideoActivity.EXTRA_VIDEO_ID, videoId)) }
+                catch (_: Exception) { Toast.makeText(this@MainActivity, "Could not open the selected study video", Toast.LENGTH_SHORT).show() }
             }
         }
+    }
+    private fun speakReminder(text: String) {
+        if (!speechReady) { pendingSpeech = text; return }
+        pendingSpeech = null
+        speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "study-reminder")
     }
     private fun isFocusServiceEnabled(): Boolean {
         val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
@@ -129,5 +144,11 @@ class MainActivity : Activity() {
     @Deprecated("Legacy back navigation for broad Android compatibility")
     override fun onBackPressed() {
         if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        speech?.stop()
+        speech?.shutdown()
+        super.onDestroy()
     }
 }

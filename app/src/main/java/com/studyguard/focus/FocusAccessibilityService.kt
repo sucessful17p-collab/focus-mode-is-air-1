@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -33,9 +34,14 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastReminder = ""
     private var lastShownAt = 0L
     private var currentWho: String? = null
-    private var lockSequenceActive = false
     private var expiryRunnable: Runnable? = null
     private var receiverRegistered = false
+    private var pairAfterCurrentCard = false
+    private var closeTaskAfterPair = false
+    private var cardTimeout: Runnable? = null
+    private var speech: TextToSpeech? = null
+    private var speechReady = false
+    private var pendingSpeech: String? = null
     private val cooldownMs = 15_000L
     private val whatsapp = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val ignored = setOf(
@@ -49,7 +55,8 @@ class FocusAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF, Intent.ACTION_SHUTDOWN -> {
-                    lockSequenceActive = false
+                    pairAfterCurrentCard = false
+                    closeTaskAfterPair = false
                     dismissCard()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
@@ -66,6 +73,10 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        speech = TextToSpeech(applicationContext) { status ->
+            speechReady = status == TextToSpeech.SUCCESS
+            pendingSpeech?.let { speak(it) }
+        }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
@@ -89,7 +100,8 @@ class FocusAccessibilityService : AccessibilityService() {
         val foreground = rootInActiveWindow?.packageName?.toString()
         if (foreground == null || foreground in whatsapp || (foreground in ignored && foreground != "com.studyguard.focus")) return
         prefs.edit().putBoolean("pending_lock_reminder", false).apply()
-        lockSequenceActive = true
+        pairAfterCurrentCard = true
+        closeTaskAfterPair = true
         handler.postDelayed({ showCard("luffy") }, 500)
     }
 
@@ -113,7 +125,8 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+            event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED &&
+            event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) {
@@ -124,12 +137,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isPauseAction(labels, event)) {
+                pairAfterCurrentCard = true
+                closeTaskAfterPair = false
+                handler.post { showCard("luffy") }
+                lastPackage = pkg
+                return
+            }
             val reminder = when {
                 ("shorts_player" in labels || "reel" in labels ||
                     ("shorts" in labels && (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                         ("comments" in labels && "like" in labels)))) -> "kanao"
                 looksLikeVideo(labels) -> "shinobu"
-                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "luffy"
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "shinobu"
                 else -> return
             }
             maybeShow(reminder, now)
@@ -146,8 +166,15 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun looksLikeVideo(labels: String): Boolean {
-        val cues = listOf("comments", "subscribe", "video player", "pause video", "play video", "share video")
+        val cues = listOf("comments", "subscribe", "video player", "pause video", "play video", "share video", "watch_player", "player_view", "player_controls", "player_control", "video_player", "player_seek_bar", "scrim")
         return cues.any { it in labels }
+    }
+
+    private fun isPauseAction(labels: String, event: AccessibilityEvent): Boolean {
+        val sourceId = try { event.source?.viewIdResourceName ?: "" } catch (_: Exception) { "" }
+        val clicked = (event.text?.joinToString(" ") ?: "") + " " + (event.contentDescription ?: "") + " " + sourceId
+        val value = clicked.lowercase()
+        return "pause" in value || ("player_control_play_pause" in labels && "play" in value)
     }
 
     private fun visibleLabels(root: AccessibilityNodeInfo?): String {
@@ -184,7 +211,7 @@ class FocusAccessibilityService : AccessibilityService() {
         currentWho = who
         val reminder = when (who) {
             "kanao" -> Reminder("Kanao", "You know that if you play, you play to win. Why distract yourself?", "https://image.tensorartassets.com/cdn-cgi/image/anim%3Dtrue%2Cplain%3Dfalse%2Cw%3D500%2Cq%3D85/model_showcase/0/44569fb9-2479-f083-7a59-6e203ea930ee.jpeg", "🦋", 0xFFCEB3FF.toInt())
-            "shinobu" -> Reminder("Shinobu", "Why now? Is that all?", "https://image.zeta-ai.io/profile-image/c9030d16-5486-4458-bf68-b5700a0fb7b6/8f0c823e-8010-4f3b-a32a-6b631fd35d84/6c7135f2-5ab9-4671-89a7-07dc889a744f.jpeg", "🦋", 0xFFD7BCFF.toInt())
+            "shinobu" -> Reminder("Shinobu", "Why now? Is that all?", "https://i.pinimg.com/736x/d7/3e/9e/d73e9e22b35f02393629d19dfa3cab66.jpg", "🦋", 0xFFD7BCFF.toInt())
             "zoro" -> Reminder("Zoro", "Korusteara e't ni' me koresteara.", "https://imagedelivery.net/LBWXYQ-XnKSYxbZ-NuYGqQ/576bf733-58d8-4bbe-ab52-ae234b348500/avatarhd", "⚔️", 0xFFB5F2D2.toInt())
             else -> Reminder("Luffy", "I am baka, but you shall study.", "https://images.everyeye.it/img-notizie/perchE-one-piece-non-introdotto-canti-marinareschi-veri-pirati-v3-816684-1200x1200.webp", "🏴‍☠️", 0xFFFFB7A7.toInt())
         }
@@ -202,7 +229,7 @@ class FocusAccessibilityService : AccessibilityService() {
             contentDescription = "${reminder.name} reminder portrait"
             setImageDrawable(rounded(reminder.tint, 100, reminder.tint))
         }
-        panel.addView(portrait, LinearLayout.LayoutParams(112, 112))
+        panel.addView(portrait, LinearLayout.LayoutParams(220, 220))
         Thread {
             try {
                 val bitmap = URL(reminder.imageUrl).openConnection().apply { connectTimeout = 3500; readTimeout = 3500 }.getInputStream().use { BitmapFactory.decodeStream(it) }
@@ -224,6 +251,7 @@ class FocusAccessibilityService : AccessibilityService() {
             gravity = Gravity.CENTER
             setPadding(4, 8, 4, 16)
         })
+        speak(reminder.message)
         val close = Button(this).apply {
             text = "Okay, back to it"
             isAllCaps = false
@@ -242,7 +270,9 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             card = panel
             (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params)
-            handler.postDelayed({ dismissCard() }, 14_000)
+            val timeout = Runnable { dismissCard() }
+            cardTimeout = timeout
+            handler.postDelayed(timeout, 14_000)
         } catch (_: Exception) { card = null }
     }
 
@@ -258,13 +288,22 @@ class FocusAccessibilityService : AccessibilityService() {
         card = null
         currentWho = null
         try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(old) } catch (_: Exception) { }
-        if (lockSequenceActive && dismissed == "luffy") handler.post { showCard("zoro") }
-        else if (lockSequenceActive && dismissed == "zoro") {
-            lockSequenceActive = false
-            try {
-                (getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach { it.finishAndRemoveTask() }
-            } catch (_: Exception) { }
+        cardTimeout?.let { handler.removeCallbacks(it) }
+        cardTimeout = null
+        if (pairAfterCurrentCard && dismissed == "luffy") handler.post { showCard("zoro") }
+        else if (pairAfterCurrentCard && dismissed == "zoro") {
+            pairAfterCurrentCard = false
+            if (closeTaskAfterPair) {
+                closeTaskAfterPair = false
+                try { (getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach { it.finishAndRemoveTask() } } catch (_: Exception) { }
+            }
         }
+    }
+
+    private fun speak(text: String) {
+        if (!speechReady) { pendingSpeech = text; return }
+        pendingSpeech = null
+        speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "focus-reminder")
     }
 
     override fun onInterrupt() = dismissCard()
@@ -272,6 +311,8 @@ class FocusAccessibilityService : AccessibilityService() {
         dismissCard()
         handler.removeCallbacksAndMessages(null)
         if (receiverRegistered) try { unregisterReceiver(systemReceiver) } catch (_: Exception) { }
+        speech?.stop()
+        speech?.shutdown()
         super.onDestroy()
     }
 }
