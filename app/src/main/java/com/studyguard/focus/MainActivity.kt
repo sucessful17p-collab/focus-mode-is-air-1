@@ -3,13 +3,26 @@ package com.studyguard.focus
 import android.app.Activity
 import android.content.Intent
 import android.content.ComponentName
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -17,6 +30,9 @@ import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private lateinit var root: FrameLayout
+    private var cheerLayer: FrameLayout? = null
+    private var cheerPlayer: VideoView? = null
     private var speech: TextToSpeech? = null
     private var speechReady = false
     private var pendingSpeech: String? = null
@@ -34,7 +50,9 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = WebChromeClient()
         web.addJavascriptInterface(Bridge(), "Android")
-        setContentView(web)
+        root = FrameLayout(this)
+        root.addView(web, FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
         web.loadUrl("file:///android_asset/index.html")
     }
     override fun onResume() {
@@ -48,6 +66,7 @@ class MainActivity : Activity() {
     }
     private fun syncWebState() {
         if (!::web.isInitialized) return
+        val finishedSession = finalizeCompletedSession()
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         val duration = prefs.getInt("session_minutes", 25)
         val remaining = ((prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
@@ -56,10 +75,13 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.setSessionDuration && window.setSessionDuration($duration); window.monitoringState && window.monitoringState($active,$remaining)", null)
         val completed = getSharedPreferences("study", MODE_PRIVATE).getString("completed_pdfs", "[]") ?: "[]"
         web.evaluateJavascript("window.loadCompleted && window.loadCompleted($completed)", null)
+        web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
+        if (finishedSession) showSessionCelebration()
     }
     inner class Bridge {
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
+        @JavascriptInterface fun completeFocusSession() = runOnUiThread { syncWebState() }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -78,7 +100,8 @@ class MainActivity : Activity() {
                 val sessionMinutes = minutes.coerceIn(5, 180)
                 prefs.edit().putBoolean("monitoring", true)
                     .putInt("session_minutes", sessionMinutes)
-                    .putLong("session_ends_at", System.currentTimeMillis() + sessionMinutes * 60_000L).apply()
+                    .putLong("session_ends_at", System.currentTimeMillis() + sessionMinutes * 60_000L)
+                    .putBoolean("session_completion_pending", false).putLong("completed_session_end", 0L).apply()
                 sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                 Toast.makeText(this@MainActivity, "On-device study reminders are active. WhatsApp is exempt.", Toast.LENGTH_LONG).show()
                 web.evaluateJavascript("window.monitoringState(true,${sessionMinutes * 60})", null)
@@ -105,6 +128,89 @@ class MainActivity : Activity() {
         if (!speechReady) { pendingSpeech = text; return }
         pendingSpeech = null
         speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "study-reminder")
+    }
+
+    private fun todayKey(time: Long = System.currentTimeMillis()): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
+
+    private fun finalizeCompletedSession(): Boolean {
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        val pending = focus.getBoolean("session_completion_pending", false)
+        val endAt = if (pending) focus.getLong("completed_session_end", 0L) else focus.getLong("session_ends_at", 0L)
+        val dueNow = focus.getBoolean("monitoring", false) && endAt > 0L && endAt <= System.currentTimeMillis()
+        if (!pending && !dueNow) return false
+
+        val duration = if (pending) focus.getInt("completed_session_minutes", 25) else focus.getInt("session_minutes", 25)
+        focus.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L)
+            .putBoolean("session_completion_pending", false).putLong("completed_session_end", 0L).apply()
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        if (endAt <= study.getLong("last_awarded_session_end", 0L)) return false
+
+        val day = todayKey(endAt)
+        val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet().apply { add(day) }
+        val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+        val sessions = try { JSONObject(study.getString("daily_sessions", "{}")) } catch (_: Exception) { JSONObject() }
+        minutes.put(day, minutes.optInt(day, 0) + duration.coerceAtLeast(0))
+        sessions.put(day, sessions.optInt(day, 0) + 1)
+        study.edit().putStringSet("active_study_days", activeDays)
+            .putString("daily_minutes", minutes.toString()).putString("daily_sessions", sessions.toString())
+            .putInt("xp", study.getInt("xp", 0) + 25)
+            .putInt("finished_sessions", study.getInt("finished_sessions", 0) + 1)
+            .putLong("last_awarded_session_end", endAt).apply()
+        return true
+    }
+
+    private fun awardQuizXp() {
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        study.edit().putInt("xp", study.getInt("xp", 0) + 10)
+            .putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1).apply()
+    }
+
+    private fun studyStatsJson(): String {
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        val activeDays = JSONArray()
+        study.getStringSet("active_study_days", emptySet()).orEmpty().sorted().forEach { activeDays.put(it) }
+        return JSONObject().put("xp", study.getInt("xp", 0))
+            .put("finishedSessions", study.getInt("finished_sessions", 0))
+            .put("passedQuizzes", study.getInt("passed_quizzes", 0))
+            .put("activeDays", activeDays)
+            .put("dailyMinutes", JSONObject(study.getString("daily_minutes", "{}")))
+            .put("dailySessions", JSONObject(study.getString("daily_sessions", "{}"))).toString()
+    }
+
+    private fun showSessionCelebration() {
+        if (!::root.isInitialized || cheerLayer != null) return
+        val layer = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val player = VideoView(this)
+        layer.addView(player, FrameLayout.LayoutParams(-1, -1))
+        val heading = TextView(this).apply {
+            text = "Focus session complete!  +25 XP"
+            setTextColor(Color.WHITE); textSize = 23f; gravity = Gravity.CENTER
+            setPadding(18, 20, 18, 20)
+            background = GradientDrawable().apply { setColor(0xBB10131B.toInt()); cornerRadius = 20f }
+        }
+        layer.addView(heading, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { leftMargin = 20; rightMargin = 20; topMargin = 34 })
+        val done = Button(this).apply {
+            text = "Continue"
+            isAllCaps = false
+            setOnClickListener {
+                cheerPlayer?.stopPlayback()
+                cheerLayer?.let(root::removeView)
+                cheerPlayer = null; cheerLayer = null
+            }
+        }
+        layer.addView(done, FrameLayout.LayoutParams(-1, 58, Gravity.BOTTOM).apply { leftMargin = 30; rightMargin = 30; bottomMargin = 30 })
+        root.addView(layer, FrameLayout.LayoutParams(-1, -1))
+        cheerLayer = layer; cheerPlayer = player
+        try {
+            val file = File(cacheDir, "session_cheer.mp4")
+            if (!file.exists()) assets.open("session_cheer.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            player.setVideoURI(Uri.fromFile(file))
+            player.setOnPreparedListener { media ->
+                if (android.os.Build.VERSION.SDK_INT >= 23) media.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                player.start()
+            }
+            player.setOnCompletionListener { heading.text = "Great work! Your session is complete." }
+        } catch (_: Exception) { heading.text = "Great work! Your session is complete." }
     }
     private fun isFocusServiceEnabled(): Boolean {
         val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
@@ -138,7 +244,9 @@ class MainActivity : Activity() {
             val completed = try { JSONArray(prefs.getString("completed_pdfs", "[]")) } catch (_: Exception) { JSONArray() }
             completed.put(JSONObject().put("name", name).put("minutes", minutes))
             prefs.edit().putString("completed_pdfs", completed.toString()).apply()
+            awardQuizXp()
             web.evaluateJavascript("window.pdfCompleted(${org.json.JSONObject.quote(name)},$minutes)", null)
+            web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
         }
     }
     @Deprecated("Legacy back navigation for broad Android compatibility")
@@ -147,6 +255,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cheerPlayer?.stopPlayback()
+        cheerLayer?.let { if (::root.isInitialized) root.removeView(it) }
+        cheerPlayer = null; cheerLayer = null
         speech?.stop()
         speech?.shutdown()
         super.onDestroy()

@@ -119,8 +119,13 @@ class FocusAccessibilityService : AccessibilityService() {
         val task = Runnable {
             val current = getSharedPreferences("focus", MODE_PRIVATE)
             if (current.getBoolean("monitoring", false) && current.getLong("session_ends_at", 0L) <= System.currentTimeMillis()) {
-                current.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
-                showCard("zoro")
+                val endedAt = current.getLong("session_ends_at", System.currentTimeMillis())
+                current.edit().putBoolean("monitoring", false)
+                    .putLong("session_ends_at", 0L)
+                    .putBoolean("session_completion_pending", true)
+                    .putLong("completed_session_end", endedAt)
+                    .putInt("completed_session_minutes", current.getInt("session_minutes", 25))
+                    .apply()
             }
         }
         expiryRunnable = task
