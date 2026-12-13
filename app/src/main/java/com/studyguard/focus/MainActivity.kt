@@ -159,10 +159,14 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun awardQuizXp() {
+    private fun awardQuizXp(studyMinutes: Int) {
         val study = getSharedPreferences("study", MODE_PRIVATE)
+        val day = todayKey()
+        val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+        minutes.put(day, minutes.optInt(day, 0) + studyMinutes.coerceAtLeast(0))
         study.edit().putInt("xp", study.getInt("xp", 0) + 10)
-            .putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1).apply()
+            .putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1)
+            .putString("daily_minutes", minutes.toString()).apply()
     }
 
     private fun studyStatsJson(): String {
@@ -244,7 +248,7 @@ class MainActivity : Activity() {
             val completed = try { JSONArray(prefs.getString("completed_pdfs", "[]")) } catch (_: Exception) { JSONArray() }
             completed.put(JSONObject().put("name", name).put("minutes", minutes))
             prefs.edit().putString("completed_pdfs", completed.toString()).apply()
-            awardQuizXp()
+            awardQuizXp(minutes)
             web.evaluateJavascript("window.pdfCompleted(${org.json.JSONObject.quote(name)},$minutes)", null)
             web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
         }
