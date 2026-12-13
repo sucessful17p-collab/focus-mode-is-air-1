@@ -43,6 +43,15 @@ jobs:
 
       - name: Save build log if compilation fails
         if: failure()
+        run: |
+          echo "## Gradle build diagnostics" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '(^e: |^\* What went wrong:|^Execution failed for task|^> Task .* FAILED)' build-apk.log | tail -n 30 | while IFS= read -r line; do
+            echo "::error::$line"
+            echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload complete Gradle log if compilation fails
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: studyguard-build-log
