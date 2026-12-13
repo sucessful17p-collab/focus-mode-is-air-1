@@ -12,6 +12,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -20,9 +22,11 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.VideoView
 import java.net.URL
 
 class FocusAccessibilityService : AccessibilityService() {
@@ -146,10 +150,9 @@ class FocusAccessibilityService : AccessibilityService() {
             }
             val reminder = when {
                 ("shorts_player" in labels || "reel" in labels ||
-                    ("shorts" in labels && (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                        ("comments" in labels && "like" in labels)))) -> "kanao"
+                    ("shorts" in labels && ("player" in labels || "like" in labels || "comment" in labels ||
+                        event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED))) -> "kanao"
                 looksLikeVideo(labels) -> "shinobu"
-                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "shinobu"
                 else -> return
             }
             maybeShow(reminder, now)
@@ -208,6 +211,10 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun showCard(who: String) {
         if (card != null) return
+        if (who == "kanao") {
+            showShortsBlocker()
+            return
+        }
         currentWho = who
         val reminder = when (who) {
             "kanao" -> Reminder("Kanao", "You know that if you play, you play to win. Why distract yourself?", "https://image.tensorartassets.com/cdn-cgi/image/anim%3Dtrue%2Cplain%3Dfalse%2Cw%3D500%2Cq%3D85/model_showcase/0/44569fb9-2479-f083-7a59-6e203ea930ee.jpeg", "🦋", 0xFFCEB3FF.toInt())
@@ -274,6 +281,81 @@ class FocusAccessibilityService : AccessibilityService() {
             cardTimeout = timeout
             handler.postDelayed(timeout, 14_000)
         } catch (_: Exception) { card = null }
+    }
+
+    private fun showShortsBlocker() {
+        currentWho = "kanao"
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val video = VideoView(this)
+        root.addView(video, FrameLayout.LayoutParams(-1, -1))
+
+        val headline = TextView(this).apply {
+            text = "Kanao says:"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(24, 32, 24, 16)
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xCC080A10.toInt(), Color.TRANSPARENT))
+        }
+        root.addView(headline, FrameLayout.LayoutParams(-1, 112, Gravity.TOP))
+
+        val quote = TextView(this).apply {
+            text = "You know that if you play, you play to win. Why distract yourself?"
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(28, 18, 28, 18)
+            background = rounded(0xB8000000.toInt(), 20, 0x66FFFFFF)
+        }
+        val quoteParams = FrameLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+            leftMargin = 24; rightMargin = 24
+        }
+        root.addView(quote, quoteParams)
+
+        val backToStudy = Button(this).apply {
+            text = "Back to study"
+            isAllCaps = false
+            textSize = 18f
+            setTextColor(0xFF102019.toInt())
+            background = rounded(0xFFB5F2D2.toInt(), 18, 0xFFB5F2D2.toInt())
+            setOnClickListener {
+                dismissCard()
+                try {
+                    startActivity(Intent(this@FocusAccessibilityService, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_BACK) }
+            }
+        }
+        val buttonParams = FrameLayout.LayoutParams(-1, 64, Gravity.BOTTOM).apply {
+            leftMargin = 28; rightMargin = 28; bottomMargin = 34
+        }
+        root.addView(backToStudy, buttonParams)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        try {
+            card = root
+            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
+            speak("You know that if you play, you play to win. Why distract yourself?")
+            val file = java.io.File(cacheDir, "kanao_shorts.mp4")
+            if (!file.exists()) assets.open("kanao_shorts.mp4").use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            video.setVideoURI(Uri.fromFile(file))
+            video.setOnPreparedListener { player ->
+                if (android.os.Build.VERSION.SDK_INT >= 23) player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                player.isLooping = true
+                video.start()
+            }
+            video.setOnErrorListener { _, _, _ -> true }
+        } catch (_: Exception) {
+            quote.text = "You know that if you play, you play to win. Why distract yourself?\n\nThe video could not be played on this device."
+        }
     }
 
     private fun rounded(color: Int, radiusDp: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
