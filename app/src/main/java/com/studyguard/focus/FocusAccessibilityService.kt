@@ -142,13 +142,6 @@ class FocusAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isPauseAction(labels, event)) {
-                pairAfterCurrentCard = true
-                closeTaskAfterPair = false
-                handler.post { showCard("luffy") }
-                lastPackage = pkg
-                return
-            }
             val reminder = when {
                 ("shorts_player" in labels || "reel" in labels ||
                     ("shorts" in labels && ("player" in labels || "like" in labels || "comment" in labels ||
@@ -161,24 +154,12 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (isHomeApp(pkg)) {
-            if (lastPackage.isNotEmpty() && lastPackage != pkg) maybeShow("zoro", now)
-        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastPackage) {
-            maybeShow("zoro", now)
-        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
     }
 
     private fun looksLikeVideo(labels: String): Boolean {
         val cues = listOf("comments", "subscribe", "video player", "pause video", "play video", "share video", "watch_player", "player_view", "player_controls", "player_control", "video_player", "player_seek_bar", "scrim")
         return cues.any { it in labels }
-    }
-
-    private fun isPauseAction(labels: String, event: AccessibilityEvent): Boolean {
-        val sourceId = try { event.source?.viewIdResourceName ?: "" } catch (_: Exception) { "" }
-        val clicked = (event.text?.joinToString(" ") ?: "") + " " + (event.contentDescription ?: "") + " " + sourceId
-        val value = clicked.lowercase()
-        return "pause" in value || ("player_control_play_pause" in labels && "play" in value)
     }
 
     private fun visibleLabels(root: AccessibilityNodeInfo?): String {
@@ -192,14 +173,6 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         visit(root)
         return result.toString()
-    }
-
-    private fun isHomeApp(pkg: String): Boolean {
-        val home = packageManager.resolveActivity(
-            android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME),
-            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-        )?.activityInfo?.packageName
-        return pkg == home || pkg.contains("launcher", ignoreCase = true) || pkg.contains("trebuchet", ignoreCase = true)
     }
 
     private fun maybeShow(who: String, now: Long) {
@@ -218,6 +191,10 @@ class FocusAccessibilityService : AccessibilityService() {
                 "Kanao says:",
                 "You know that if you play, you play to win. Why distract yourself?"
             )
+            return
+        }
+        if (who == "shinobu") {
+            showFullScreenReminderVideo("shinobu_video.mp4", "Shinobu says:", "")
             return
         }
         if (who == "zoro") {
@@ -297,7 +274,11 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun showFullScreenReminderVideo(assetName: String, heading: String, message: String) {
-        currentWho = if (assetName == "kanao_shorts.mp4") "kanao" else "zoro"
+        currentWho = when (assetName) {
+            "kanao_shorts.mp4" -> "kanao"
+            "shinobu_video.mp4" -> "shinobu"
+            else -> "zoro"
+        }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
@@ -322,6 +303,7 @@ class FocusAccessibilityService : AccessibilityService() {
             setPadding(28, 18, 28, 18)
             background = rounded(0xB8000000.toInt(), 20, 0x66FFFFFF)
         }
+        if (message.isBlank()) quote.visibility = View.GONE
         val quoteParams = FrameLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
             leftMargin = 24; rightMargin = 24
         }
