@@ -1,0 +1,133 @@
+package com.studyguard.focus
+
+import android.app.Activity
+import android.content.Intent
+import android.content.ComponentName
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) { syncWebState() }
+        }
+        web.webChromeClient = WebChromeClient()
+        web.addJavascriptInterface(Bridge(), "Android")
+        setContentView(web)
+        web.loadUrl("file:///android_asset/index.html")
+    }
+    override fun onResume() {
+        super.onResume()
+        if (::web.isInitialized) {
+            val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+            val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled()
+            if (!active) prefs.edit().putBoolean("monitoring", false).apply()
+            web.postDelayed({ syncWebState() }, 250)
+        }
+    }
+    private fun syncWebState() {
+        if (!::web.isInitialized) return
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        val duration = prefs.getInt("session_minutes", 25)
+        val remaining = ((prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
+        val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled() && remaining > 0
+        if (!active) prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
+        web.evaluateJavascript("window.setSessionDuration && window.setSessionDuration($duration); window.monitoringState && window.monitoringState($active,$remaining)", null)
+        val completed = getSharedPreferences("study", MODE_PRIVATE).getString("completed_pdfs", "[]") ?: "[]"
+        web.evaluateJavascript("window.loadCompleted && window.loadCompleted($completed)", null)
+    }
+    inner class Bridge {
+        @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
+            runOnUiThread {
+                val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+                if (!enabled) {
+                    prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
+                    sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                    Toast.makeText(this@MainActivity, "Study reminders paused", Toast.LENGTH_SHORT).show()
+                    web.evaluateJavascript("window.monitoringState(false)", null)
+                    return@runOnUiThread
+                }
+                if (!isFocusServiceEnabled()) {
+                    Toast.makeText(this@MainActivity, "Turn on StudyGuard focus reminders in Accessibility settings, then return and enable monitoring", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    return@runOnUiThread
+                }
+                val sessionMinutes = minutes.coerceIn(5, 180)
+                prefs.edit().putBoolean("monitoring", true)
+                    .putInt("session_minutes", sessionMinutes)
+                    .putLong("session_ends_at", System.currentTimeMillis() + sessionMinutes * 60_000L).apply()
+                sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                Toast.makeText(this@MainActivity, "On-device study reminders are active. WhatsApp is exempt.", Toast.LENGTH_LONG).show()
+                web.evaluateJavascript("window.monitoringState(true,${sessionMinutes * 60})", null)
+            }
+        }
+        @JavascriptInterface fun choosePdf() {
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/pdf"
+                }
+                startActivityForResult(intent, 41)
+            }
+        }
+        @JavascriptInterface fun openVideo(videoId: String) {
+            if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
+            runOnUiThread {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))) }
+                catch (_: Exception) { Toast.makeText(this@MainActivity, "No app can open this video link", Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+    private fun isFocusServiceEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val expected = ComponentName(this, FocusAccessibilityService::class.java)
+        return enabled.split(':').any {
+            it.equals(expected.flattenToString(), ignoreCase = true) ||
+                it.equals(expected.flattenToShortString(), ignoreCase = true)
+        }
+    }
+    @Deprecated("Legacy result callback used for broad Android compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 41 && resultCode == RESULT_OK) {
+            val uri: Uri? = data?.data
+            if (uri != null) {
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: "Selected study PDF"
+                web.evaluateJavascript("window.pdfPicked(${org.json.JSONObject.quote(name)})", null)
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+                startActivityForResult(Intent(this, PdfStudyActivity::class.java).apply {
+                    data = uri
+                    putExtra(PdfStudyActivity.EXTRA_NAME, name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, 42)
+            }
+        } else if (requestCode == 42 && resultCode == RESULT_OK) {
+            val name = data?.getStringExtra(PdfStudyActivity.EXTRA_NAME) ?: "PDF"
+            val minutes = data?.getIntExtra(PdfStudyActivity.EXTRA_MINUTES, 0) ?: 0
+            val prefs = getSharedPreferences("study", MODE_PRIVATE)
+            val completed = try { JSONArray(prefs.getString("completed_pdfs", "[]")) } catch (_: Exception) { JSONArray() }
+            completed.put(JSONObject().put("name", name).put("minutes", minutes))
+            prefs.edit().putString("completed_pdfs", completed.toString()).apply()
+            web.evaluateJavascript("window.pdfCompleted(${org.json.JSONObject.quote(name)},$minutes)", null)
+        }
+    }
+    @Deprecated("Legacy back navigation for broad Android compatibility")
+    override fun onBackPressed() {
+        if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+}

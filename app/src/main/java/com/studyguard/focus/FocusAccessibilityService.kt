@@ -1,0 +1,277 @@
+package com.studyguard.focus
+
+import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.app.KeyguardManager
+import android.os.Build
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.net.URL
+
+class FocusAccessibilityService : AccessibilityService() {
+    companion object { const val ACTION_SESSION_CHANGED = "com.studyguard.focus.SESSION_CHANGED" }
+    private data class Reminder(val name: String, val message: String, val imageUrl: String, val emoji: String, val tint: Int)
+    private val handler = Handler(Looper.getMainLooper())
+    private var card: LinearLayout? = null
+    private var lastPackage = ""
+    private var lastReminder = ""
+    private var lastShownAt = 0L
+    private var currentWho: String? = null
+    private var lockSequenceActive = false
+    private var expiryRunnable: Runnable? = null
+    private var receiverRegistered = false
+    private val cooldownMs = 15_000L
+    private val whatsapp = setOf("com.whatsapp", "com.whatsapp.w4b")
+    private val ignored = setOf(
+        "com.studyguard.focus", "com.android.systemui", "com.android.settings",
+        "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        "com.android.packageinstaller", "com.android.documentsui", "com.google.android.documentsui",
+        "com.android.inputmethod.latin", "com.google.android.inputmethod.latin",
+        "com.google.android.dialer", "com.android.dialer", "com.android.phone"
+    )
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_SHUTDOWN -> {
+                    lockSequenceActive = false
+                    dismissCard()
+                    val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+                    if (prefs.getBoolean("monitoring", false)) {
+                        val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putLong("session_ends_at", 0L)
+                        edit.commit()
+                        scheduleSessionExpiry()
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> showPendingLockReminder()
+                ACTION_SESSION_CHANGED -> scheduleSessionExpiry()
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SHUTDOWN)
+            addAction(ACTION_SESSION_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(systemReceiver, filter)
+        }
+        receiverRegistered = true
+        scheduleSessionExpiry()
+        if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) showPendingLockReminder()
+    }
+
+    private fun showPendingLockReminder() {
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (!prefs.getBoolean("pending_lock_reminder", false)) return
+        if ((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return
+        val foreground = rootInActiveWindow?.packageName?.toString()
+        if (foreground == null || foreground in whatsapp || (foreground in ignored && foreground != "com.studyguard.focus")) return
+        prefs.edit().putBoolean("pending_lock_reminder", false).apply()
+        lockSequenceActive = true
+        handler.postDelayed({ showCard("luffy") }, 500)
+    }
+
+    private fun scheduleSessionExpiry() {
+        expiryRunnable?.let { handler.removeCallbacks(it) }
+        expiryRunnable = null
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (!prefs.getBoolean("monitoring", false)) return
+        val remaining = prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()
+        val task = Runnable {
+            val current = getSharedPreferences("focus", MODE_PRIVATE)
+            if (current.getBoolean("monitoring", false) && current.getLong("session_ends_at", 0L) <= System.currentTimeMillis()) {
+                current.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).apply()
+                showCard("zoro")
+            }
+        }
+        expiryRunnable = task
+        if (remaining <= 0L) handler.post(task) else handler.postDelayed(task, remaining)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        val pkg = event.packageName?.toString() ?: return
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (!prefs.getBoolean("monitoring", false)) {
+            if (prefs.getBoolean("pending_lock_reminder", false) && pkg !in whatsapp && (pkg !in ignored || pkg == "com.studyguard.focus")) showPendingLockReminder()
+            return
+        }
+        if (pkg in ignored || pkg in whatsapp) return
+        val now = System.currentTimeMillis()
+        if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
+            val labels = visibleLabels(rootInActiveWindow).lowercase()
+            val reminder = when {
+                ("shorts_player" in labels || "reel" in labels ||
+                    ("shorts" in labels && (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                        ("comments" in labels && "like" in labels)))) -> "kanao"
+                looksLikeVideo(labels) -> "shinobu"
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "luffy"
+                else -> return
+            }
+            maybeShow(reminder, now)
+            lastPackage = pkg
+            return
+        }
+
+        if (isHomeApp(pkg)) {
+            if (lastPackage.isNotEmpty() && lastPackage != pkg) maybeShow("zoro", now)
+        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastPackage) {
+            maybeShow("luffy", now)
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
+    }
+
+    private fun looksLikeVideo(labels: String): Boolean {
+        val cues = listOf("comments", "subscribe", "video player", "pause video", "play video", "share video")
+        return cues.any { it in labels }
+    }
+
+    private fun visibleLabels(root: AccessibilityNodeInfo?): String {
+        if (root == null) return ""
+        val result = StringBuilder()
+        fun visit(node: AccessibilityNodeInfo) {
+            node.text?.let { result.append(it).append(' ') }
+            node.contentDescription?.let { result.append(it).append(' ') }
+            node.viewIdResourceName?.let { result.append(it).append(' ') }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(::visit)
+        }
+        visit(root)
+        return result.toString()
+    }
+
+    private fun isHomeApp(pkg: String): Boolean {
+        val home = packageManager.resolveActivity(
+            android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME),
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+        return pkg == home || pkg.contains("launcher", ignoreCase = true) || pkg.contains("trebuchet", ignoreCase = true)
+    }
+
+    private fun maybeShow(who: String, now: Long) {
+        if (card != null) return
+        if (who == lastReminder && now - lastShownAt < cooldownMs) return
+        lastReminder = who
+        lastShownAt = now
+        handler.post { showCard(who) }
+    }
+
+    private fun showCard(who: String) {
+        if (card != null) return
+        currentWho = who
+        val reminder = when (who) {
+            "kanao" -> Reminder("Kanao", "You know that if you play, you play to win. Why distract yourself?", "https://image.tensorartassets.com/cdn-cgi/image/anim%3Dtrue%2Cplain%3Dfalse%2Cw%3D500%2Cq%3D85/model_showcase/0/44569fb9-2479-f083-7a59-6e203ea930ee.jpeg", "🦋", 0xFFCEB3FF.toInt())
+            "shinobu" -> Reminder("Shinobu", "Why now? Is that all?", "https://image.zeta-ai.io/profile-image/c9030d16-5486-4458-bf68-b5700a0fb7b6/8f0c823e-8010-4f3b-a32a-6b631fd35d84/6c7135f2-5ab9-4671-89a7-07dc889a744f.jpeg", "🦋", 0xFFD7BCFF.toInt())
+            "zoro" -> Reminder("Zoro", "Korusteara e't ni' me koresteara.", "https://imagedelivery.net/LBWXYQ-XnKSYxbZ-NuYGqQ/576bf733-58d8-4bbe-ab52-ae234b348500/avatarhd", "⚔️", 0xFFB5F2D2.toInt())
+            else -> Reminder("Luffy", "I am baka, but you shall study.", "https://images.everyeye.it/img-notizie/perchE-one-piece-non-introdotto-canti-marinareschi-veri-pirati-v3-816684-1200x1200.webp", "🏴‍☠️", 0xFFFFB7A7.toInt())
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(24, 22, 24, 18)
+            background = rounded(0xFF191E29.toInt(), 28, 0xFF41495B.toInt())
+            elevation = 18f
+        }
+        val portrait = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(reminder.tint, 100, reminder.tint)
+            clipToOutline = true
+            contentDescription = "${reminder.name} reminder portrait"
+            setImageDrawable(rounded(reminder.tint, 100, reminder.tint))
+        }
+        panel.addView(portrait, LinearLayout.LayoutParams(112, 112))
+        Thread {
+            try {
+                val bitmap = URL(reminder.imageUrl).openConnection().apply { connectTimeout = 3500; readTimeout = 3500 }.getInputStream().use { BitmapFactory.decodeStream(it) }
+                if (bitmap != null) handler.post { if (card === panel) portrait.setImageBitmap(bitmap) }
+            } catch (_: Exception) { }
+        }.start()
+        panel.addView(TextView(this).apply {
+            text = "${reminder.emoji}  ${reminder.name}"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 2)
+        })
+        panel.addView(TextView(this).apply {
+            text = reminder.message
+            setTextColor(0xFFE5E6EF.toInt())
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setPadding(4, 8, 4, 16)
+        })
+        val close = Button(this).apply {
+            text = "Okay, back to it"
+            isAllCaps = false
+            setTextColor(0xFF102019.toInt())
+            background = rounded(0xFFB5F2D2.toInt(), 16, 0xFFB5F2D2.toInt())
+            setOnClickListener { dismissCard() }
+        }
+        panel.addView(close, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 52))
+        val params = WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.90f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER; windowAnimations = android.R.style.Animation_Dialog }
+        try {
+            card = panel
+            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params)
+            handler.postDelayed({ dismissCard() }, 14_000)
+        } catch (_: Exception) { card = null }
+    }
+
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radiusDp * resources.displayMetrics.density
+        setStroke((1 * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+    }
+
+    private fun dismissCard() {
+        val old = card ?: return
+        val dismissed = currentWho
+        card = null
+        currentWho = null
+        try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(old) } catch (_: Exception) { }
+        if (lockSequenceActive && dismissed == "luffy") handler.post { showCard("zoro") }
+        else if (lockSequenceActive && dismissed == "zoro") {
+            lockSequenceActive = false
+            try {
+                (getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach { it.finishAndRemoveTask() }
+            } catch (_: Exception) { }
+        }
+    }
+
+    override fun onInterrupt() = dismissCard()
+    override fun onDestroy() {
+        dismissCard()
+        handler.removeCallbacksAndMessages(null)
+        if (receiverRegistered) try { unregisterReceiver(systemReceiver) } catch (_: Exception) { }
+        super.onDestroy()
+    }
+}
