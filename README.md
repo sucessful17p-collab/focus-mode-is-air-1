@@ -7,3 +7,5 @@ PDFs open in StudyGuard's reader. After tapping **Done — take quiz**, the app 
 ## Build
 
 Open this folder in Android Studio and let Gradle sync, then use **Build > Build APK(s)**. Gradle downloads PdfBox-Android 2.0.27.0 from Maven Central for local PDF text extraction. Requires Android SDK 35 and Java 17. This workspace did not include an Android/Java build toolchain, so no APK binary is included.
+
+Each push to `main` also builds the debug APK in GitHub Actions and publishes it in a GitHub Release. Download the [latest StudyGuard APK](https://github.com/sucessful17p-collab/focus-mode-is-air-1/releases/latest). The release includes a SHA-256 checksum.
