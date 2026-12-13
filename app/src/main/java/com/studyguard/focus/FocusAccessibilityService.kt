@@ -142,10 +142,12 @@ class FocusAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
+            val sourceId = try { event.source?.viewIdResourceName?.lowercase() ?: "" } catch (_: Exception) { "" }
+            val shortsPlayer = "shorts_player" in labels || "shorts_player" in sourceId ||
+                ("shorts" in sourceId && ("player" in sourceId || "view" in sourceId || "container" in sourceId)) ||
+                ("reel" in sourceId && ("player" in sourceId || "view" in sourceId))
             val reminder = when {
-                ("shorts_player" in labels || "reel" in labels ||
-                    ("shorts" in labels && ("player" in labels || "like" in labels || "comment" in labels ||
-                        event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED))) -> "kanao"
+                shortsPlayer -> "kanao"
                 looksLikeVideo(labels) -> "shinobu"
                 else -> return
             }
