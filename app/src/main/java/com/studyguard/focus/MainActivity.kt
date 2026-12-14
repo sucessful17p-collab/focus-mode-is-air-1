@@ -212,7 +212,7 @@ class MainActivity : Activity() {
                             else -> {
                                 val note = notes[((frame / (rate * 2)) % notes.size).toInt()]
                                 val beat = frame % (rate / 2)
-                                val kick = if (beat < rate / 18) kotlin.math.sin(2 * Math.PI * (75 - 45.0 * beat / (rate / 18)) * beat / rate) * 0.13 else 0.0
+                                val kick = if (beat < rate / 18) kotlin.math.sin(2 * Math.PI * (75 - 45.0 * beat / (rate / 18)) * beat.toDouble() / rate) * 0.13 else 0.0
                                 val chord = kotlin.math.sin(2 * Math.PI * note * t) * 0.035 + kotlin.math.sin(2 * Math.PI * note * 1.25 * t) * 0.018
                                 left = chord + kick + low * 0.02; right = chord + kick + low * 0.02
                             }
@@ -224,7 +224,7 @@ class MainActivity : Activity() {
                     if (written < 0) break
                     frame += bufferFrames
                 }
-            }.apply { name = "StudyGuard-Soundscape"; isDaemon = true; start() }
+            }.apply { this.name = "StudyGuard-Soundscape"; isDaemon = true; start() }
             Toast.makeText(this, "Soundscape playing · ${name.replaceFirstChar { it.uppercase() }}", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) { stopSoundscape(); Toast.makeText(this, "Couldn't start focus audio on this device.", Toast.LENGTH_SHORT).show() }
     }
