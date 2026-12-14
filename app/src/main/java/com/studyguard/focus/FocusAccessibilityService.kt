@@ -55,6 +55,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var trackedPackage: String? = null
     private var trackedSince = 0L
     private var usageFlush: Runnable? = null
+    private var foregroundWatchdog: Runnable? = null
     private val cooldownMs = 15_000L
     private val whatsapp = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val ignored = setOf(
@@ -129,8 +130,11 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun scheduleSessionExpiry() {
         expiryRunnable?.let { handler.removeCallbacks(it) }
         expiryRunnable = null
+        foregroundWatchdog?.let { handler.removeCallbacks(it) }
+        foregroundWatchdog = null
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) return
+        scheduleForegroundWatchdog()
         val remaining = prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()
         val task = Runnable {
             val current = getSharedPreferences("focus", MODE_PRIVATE)
@@ -145,6 +149,8 @@ class FocusAccessibilityService : AccessibilityService() {
                     .putLong("completed_session_end", endedAt)
                     .putInt("completed_session_minutes", current.getInt("session_minutes", 25))
                     .apply()
+                foregroundWatchdog?.let { handler.removeCallbacks(it) }
+                foregroundWatchdog = null
             }
         }
         expiryRunnable = task
@@ -154,29 +160,24 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED &&
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
-        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
-        val previousPackage = lastPackage
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
-        if (prefs.getBoolean("monitoring", false) && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val strict = prefs.getBoolean("strict_blocking", false)
-            trackApp(pkg, System.currentTimeMillis(), strict && pkg !in ignored && pkg !in whatsapp && !youtube)
+        val appChanged = pkg != lastPackage
+        if (appChanged) {
+            lastPackage = pkg
+            handleAppSwitch(pkg, System.currentTimeMillis(), youtube)
         }
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) {
             if (prefs.getBoolean("pending_lock_reminder", false) && pkg !in whatsapp && (pkg !in ignored || pkg == "com.studyguard.focus")) showPendingLockReminder()
             return
         }
         if (pkg in whatsapp || pkg == packageName) return
         val now = System.currentTimeMillis()
-        if (prefs.getBoolean("strict_blocking", false) && !youtube && pkg !in ignored) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                showOtherAppReminder(now, true)
-            }
-            return
-        }
+        if (prefs.getBoolean("strict_blocking", false) && !youtube && pkg !in ignored) return
         if (youtube) {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
             val sourceId = try { event.source?.viewIdResourceName?.lowercase() ?: "" } catch (_: Exception) { "" }
@@ -192,14 +193,38 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
         if (pkg in ignored) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != previousPackage) showOtherAppReminder(now)
     }
 
-    private fun showOtherAppReminder(now: Long, strict: Boolean = false) {
+    private fun handleAppSwitch(pkg: String, now: Long, youtube: Boolean = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (!prefs.getBoolean("monitoring", false)) return
+        val strict = prefs.getBoolean("strict_blocking", false)
+        trackApp(pkg, now, strict && pkg !in ignored && pkg !in whatsapp && !youtube)
+        if (pkg in whatsapp || pkg == packageName || pkg in ignored || youtube) return
+        showOtherAppReminder()
+    }
+
+    private fun scheduleForegroundWatchdog() {
+        val task = object : Runnable {
+            override fun run() {
+                val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+                if (!prefs.getBoolean("monitoring", false)) { foregroundWatchdog = null; return }
+                val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+                if (pkg != null && pkg != lastPackage) {
+                    lastPackage = pkg
+                    handleAppSwitch(pkg, System.currentTimeMillis())
+                }
+                handler.postDelayed(this, 750L)
+            }
+        }
+        foregroundWatchdog = task
+        handler.postDelayed(task, 750L)
+    }
+
+    private fun showOtherAppReminder() {
         if (card != null) return
-        if (!strict && lastReminder == "other_app" && now - lastShownAt < cooldownMs) return
         lastReminder = "other_app"
-        lastShownAt = now
+        lastShownAt = System.currentTimeMillis()
         handler.post { showFullScreenReminderVideo("other_app_reminder.mp4", "", "") }
     }
 
