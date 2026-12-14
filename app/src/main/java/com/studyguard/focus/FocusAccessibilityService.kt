@@ -147,6 +147,13 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         if (pkg in ignored || pkg in whatsapp) return
         val now = System.currentTimeMillis()
+        if (prefs.getBoolean("strict_blocking", false)) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                lastPackage = pkg
+                showStrictBlockingScreen(pkg)
+            }
+            return
+        }
         if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
             val sourceId = try { event.source?.viewIdResourceName?.lowercase() ?: "" } catch (_: Exception) { "" }
@@ -164,6 +171,37 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
+    }
+
+    private fun showStrictBlockingScreen(blockedPackage: String) {
+        if (currentWho == "strict") return
+        if (card != null) dismissCard()
+        currentWho = "strict"
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(30, 36, 30, 30)
+            background = GradientDrawable().apply { setColor(0xFF10131B.toInt()); setStroke(2, 0xFFB5F2D2.toInt()) }
+        }
+        panel.addView(TextView(this).apply {
+            text = "Focus session is active"; setTextColor(Color.WHITE); textSize = 26f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(TextView(this).apply {
+            text = "This app is paused by your optional strict-blocking setting. WhatsApp remains allowed. Android system controls and Settings are always available."
+            setTextColor(0xFFE5E6EF.toInt()); textSize = 17f; gravity = Gravity.CENTER; setPadding(0, 20, 0, 24)
+        }, LinearLayout.LayoutParams(-1, -2))
+        val back = Button(this).apply {
+            text = "Return to StudyGuard"; isAllCaps = false
+            setOnClickListener {
+                dismissCard()
+                try { startActivity(Intent(this@FocusAccessibilityService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+                catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
+            }
+        }
+        panel.addView(back, LinearLayout.LayoutParams(-1, 58))
+        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
+        try { card = panel; (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params) }
+        catch (_: Exception) { card = null; currentWho = null }
     }
 
     private fun looksLikeVideo(labels: String): Boolean {

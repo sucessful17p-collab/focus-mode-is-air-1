@@ -8,6 +8,9 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.AudioTrack
+import android.media.AudioFormat
+import android.media.AudioAttributes
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -33,6 +36,8 @@ import java.text.SimpleDateFormat
 import java.security.MessageDigest
 import java.util.Date
 import java.util.Locale
+import java.util.Random
+import java.util.concurrent.atomic.AtomicBoolean
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -55,6 +60,9 @@ class MainActivity : Activity() {
     private val videoNoteRequest = 74
     private var videoCapsule = false
     private var notePlayer: MediaPlayer? = null
+    private var soundTrack: AudioTrack? = null
+    private var soundThread: Thread? = null
+    private val soundActive = AtomicBoolean(false)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         speech = TextToSpeech(applicationContext) { status ->
@@ -104,6 +112,11 @@ class MainActivity : Activity() {
         @JavascriptInterface fun recordPastNote(capsule: Boolean) = runOnUiThread { chooseNoteType(capsule) }
         @JavascriptInterface fun playPastNote() = runOnUiThread { playSavedNote() }
         @JavascriptInterface fun playTimeCapsule() = runOnUiThread { playSavedNote(true) }
+        @JavascriptInterface fun setStrictBlocking(enabled: Boolean) {
+            getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("strict_blocking", enabled).apply()
+            runOnUiThread { Toast.makeText(this@MainActivity, if (enabled) "Strict blocking enabled for focus sessions" else "Strict blocking disabled", Toast.LENGTH_SHORT).show() }
+        }
+        @JavascriptInterface fun setSoundscape(name: String) = runOnUiThread { playSoundscape(name) }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -165,6 +178,62 @@ class MainActivity : Activity() {
     }
 
     private fun notePrefs() = getSharedPreferences("past_me", MODE_PRIVATE)
+
+    private fun playSoundscape(name: String) {
+        val valid = setOf("off", "lofi", "deep", "white", "space", "binaural")
+        if (name !in valid) return
+        stopSoundscape()
+        if (name == "off") { Toast.makeText(this, "Focus sound is off", Toast.LENGTH_SHORT).show(); return }
+        try {
+            val rate = 44100
+            val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val bufferFrames = (min / 4).coerceAtLeast(2048)
+            val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(bufferFrames * 4).setTransferMode(AudioTrack.MODE_STREAM).build()
+            soundTrack = track; soundActive.set(true); track.play()
+            soundThread = Thread {
+                val pcm = ShortArray(bufferFrames * 2)
+                val random = Random()
+                var frame = 0L; var low = 0.0
+                val notes = doubleArrayOf(130.81, 164.81, 196.00, 246.94)
+                while (soundActive.get()) {
+                    for (i in 0 until bufferFrames) {
+                        val t = (frame + i).toDouble() / rate
+                        val noise = random.nextDouble() * 2 - 1
+                        low = low * 0.985 + noise * 0.015
+                        val left: Double
+                        val right: Double
+                        when (name) {
+                            "white" -> { left = noise * 0.12; right = left }
+                            "binaural" -> { left = kotlin.math.sin(2 * Math.PI * 200 * t) * 0.09; right = kotlin.math.sin(2 * Math.PI * 210 * t) * 0.09 }
+                            "space" -> { val pad = kotlin.math.sin(2 * Math.PI * 110 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 164.81 * t) * 0.025; left = pad + low * 0.02; right = pad - low * 0.02 }
+                            "deep" -> { val pad = kotlin.math.sin(2 * Math.PI * 98 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 146.83 * t) * 0.025; left = pad + low * 0.025; right = pad - low * 0.025 }
+                            else -> {
+                                val note = notes[((frame / (rate * 2)) % notes.size).toInt()]
+                                val beat = frame % (rate / 2)
+                                val kick = if (beat < rate / 18) kotlin.math.sin(2 * Math.PI * (75 - 45.0 * beat / (rate / 18)) * beat / rate) * 0.13 else 0.0
+                                val chord = kotlin.math.sin(2 * Math.PI * note * t) * 0.035 + kotlin.math.sin(2 * Math.PI * note * 1.25 * t) * 0.018
+                                left = chord + kick + low * 0.02; right = chord + kick + low * 0.02
+                            }
+                        }
+                        pcm[i * 2] = (left.coerceIn(-0.8, 0.8) * Short.MAX_VALUE).toInt().toShort()
+                        pcm[i * 2 + 1] = (right.coerceIn(-0.8, 0.8) * Short.MAX_VALUE).toInt().toShort()
+                    }
+                    val written = try { track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING) } catch (_: Exception) { -1 }
+                    if (written < 0) break
+                    frame += bufferFrames
+                }
+            }.apply { name = "StudyGuard-Soundscape"; isDaemon = true; start() }
+            Toast.makeText(this, "Soundscape playing · ${name.replaceFirstChar { it.uppercase() }}", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) { stopSoundscape(); Toast.makeText(this, "Couldn't start focus audio on this device.", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun stopSoundscape() {
+        soundActive.set(false)
+        try { soundTrack?.pause(); soundTrack?.flush(); soundTrack?.stop(); soundTrack?.release() } catch (_: Exception) { }
+        soundTrack = null; soundThread = null
+    }
     private fun chooseNoteType(capsule: Boolean) {
         if (capsule && totalStudyMinutes() < 3000) { Toast.makeText(this, "Your time capsule unlocks after 50 study hours.", Toast.LENGTH_LONG).show(); return }
         AlertDialog.Builder(this).setTitle(if (capsule) "Record your time capsule" else "Leave a note for future you")
@@ -459,6 +528,7 @@ class MainActivity : Activity() {
         speech?.stop()
         speech?.shutdown()
         notePlayer?.release(); notePlayer = null
+        stopSoundscape()
         try { recorder?.release() } catch (_: Exception) { }
         super.onDestroy()
     }
