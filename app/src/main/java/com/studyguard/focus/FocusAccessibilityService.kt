@@ -158,24 +158,26 @@ class FocusAccessibilityService : AccessibilityService() {
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
+        val previousPackage = lastPackage
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
         if (prefs.getBoolean("monitoring", false) && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val strict = prefs.getBoolean("strict_blocking", false)
-            trackApp(pkg, System.currentTimeMillis(), strict && pkg !in ignored && pkg !in whatsapp)
+            trackApp(pkg, System.currentTimeMillis(), strict && pkg !in ignored && pkg !in whatsapp && !youtube)
         }
         if (!prefs.getBoolean("monitoring", false)) {
             if (prefs.getBoolean("pending_lock_reminder", false) && pkg !in whatsapp && (pkg !in ignored || pkg == "com.studyguard.focus")) showPendingLockReminder()
             return
         }
-        if (pkg in ignored || pkg in whatsapp) return
+        if (pkg in whatsapp || pkg == packageName) return
         val now = System.currentTimeMillis()
-        if (prefs.getBoolean("strict_blocking", false)) {
+        if (prefs.getBoolean("strict_blocking", false) && !youtube && pkg !in ignored) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                lastPackage = pkg
-                showStrictBlockingScreen(pkg)
+                showOtherAppReminder(now, true)
             }
             return
         }
-        if (pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv") {
+        if (youtube) {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
             val sourceId = try { event.source?.viewIdResourceName?.lowercase() ?: "" } catch (_: Exception) { "" }
             val shortsPlayer = "shorts_player" in labels || "shorts_player" in sourceId ||
@@ -187,11 +189,18 @@ class FocusAccessibilityService : AccessibilityService() {
                 else -> return
             }
             maybeShow(reminder, now)
-            lastPackage = pkg
             return
         }
+        if (pkg in ignored) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != previousPackage) showOtherAppReminder(now)
+    }
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
+    private fun showOtherAppReminder(now: Long, strict: Boolean = false) {
+        if (card != null) return
+        if (!strict && lastReminder == "other_app" && now - lastShownAt < cooldownMs) return
+        lastReminder = "other_app"
+        lastShownAt = now
+        handler.post { showFullScreenReminderVideo("other_app_reminder.mp4", "", "") }
     }
 
     private fun analyticsDay(time: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
@@ -425,6 +434,7 @@ class FocusAccessibilityService : AccessibilityService() {
         currentWho = when (assetName) {
             "kanao_shorts.mp4" -> "kanao"
             "shinobu_video.mp4" -> "shinobu"
+            "other_app_reminder.mp4" -> "other_app"
             else -> "zoro"
         }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -440,6 +450,7 @@ class FocusAccessibilityService : AccessibilityService() {
             setPadding(24, 32, 24, 16)
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xCC080A10.toInt(), Color.TRANSPARENT))
         }
+        if (heading.isBlank()) headline.visibility = View.GONE
         root.addView(headline, FrameLayout.LayoutParams(-1, 112, Gravity.TOP))
 
         val quote = TextView(this).apply {
@@ -490,13 +501,17 @@ class FocusAccessibilityService : AccessibilityService() {
             if (!file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             video.setVideoURI(Uri.fromFile(file))
             video.setOnPreparedListener { player ->
-                if (android.os.Build.VERSION.SDK_INT >= 23) player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
-                player.isLooping = true
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    player.setVideoScalingMode(if (assetName == "other_app_reminder.mp4") MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                }
+                player.isLooping = assetName != "other_app_reminder.mp4"
                 video.start()
             }
+            if (assetName == "other_app_reminder.mp4") video.setOnCompletionListener { video.pause() }
             video.setOnErrorListener { _, _, _ -> true }
         } catch (_: Exception) {
-            quote.text = "You know that if you play, you play to win. Why distract yourself?\n\nThe video could not be played on this device."
+            quote.text = if (assetName == "other_app_reminder.mp4") "This reminder clip could not be played. Return to your study session when you’re ready." else "You know that if you play, you play to win. Why distract yourself?\n\nThe video could not be played on this device."
+            quote.visibility = View.VISIBLE
         }
     }
 
