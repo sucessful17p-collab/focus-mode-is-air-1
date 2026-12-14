@@ -85,9 +85,6 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) {
-            val prefs = getSharedPreferences("focus", MODE_PRIVATE)
-            val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled()
-            if (!active) prefs.edit().putBoolean("monitoring", false).apply()
             web.postDelayed({ syncWebState() }, 250)
         }
     }
@@ -98,7 +95,13 @@ class MainActivity : Activity() {
         val duration = prefs.getInt("session_minutes", 25)
         val remaining = ((prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
         val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled() && remaining > 0
-        if (!active) prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
+        if (!active) {
+            val wasActive = prefs.getBoolean("monitoring", false)
+            val startedAt = prefs.getLong("session_started_at", 0L)
+            if (wasActive && startedAt > 0L) recordInterruptedSession(startedAt, minOf(System.currentTimeMillis(), prefs.getLong("session_ends_at", System.currentTimeMillis())), "interrupted")
+            prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
+            try { stopLockTask() } catch (_: Exception) { }
+        }
         web.evaluateJavascript("window.setSessionDuration && window.setSessionDuration($duration); window.monitoringState && window.monitoringState($active,$remaining)", null)
         val completed = getSharedPreferences("study", MODE_PRIVATE).getString("completed_pdfs", "[]") ?: "[]"
         web.evaluateJavascript("window.loadCompleted && window.loadCompleted($completed)", null)
@@ -114,17 +117,36 @@ class MainActivity : Activity() {
         @JavascriptInterface fun playTimeCapsule() = runOnUiThread { playSavedNote(true) }
         @JavascriptInterface fun setStrictBlocking(enabled: Boolean) {
             getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("strict_blocking", enabled).apply()
-            runOnUiThread { Toast.makeText(this@MainActivity, if (enabled) "Strict blocking enabled for focus sessions" else "Strict blocking disabled", Toast.LENGTH_SHORT).show() }
+            runOnUiThread {
+                if (enabled && getSharedPreferences("focus", MODE_PRIVATE).getBoolean("monitoring", false)) try { startLockTask() } catch (_: Exception) { }
+                if (!enabled) try { stopLockTask() } catch (_: Exception) { }
+                Toast.makeText(this@MainActivity, if (enabled) "Strict blocking enabled for focus sessions" else "Strict blocking disabled", Toast.LENGTH_SHORT).show()
+            }
+        }
+        @JavascriptInterface fun setAnalytics(enabled: Boolean) {
+            getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("analytics_enabled", enabled).apply()
+            sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+            runOnUiThread { web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null) }
+        }
+        @JavascriptInterface fun getStudyStats(): String = studyStatsJson()
+        @JavascriptInterface fun clearAnalytics() {
+            getSharedPreferences("analytics", MODE_PRIVATE).edit().clear().apply()
+            runOnUiThread { web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null) }
         }
         @JavascriptInterface fun setSoundscape(name: String) = runOnUiThread { playSoundscape(name) }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                 if (!enabled) {
-                prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
+                    val wasActive = prefs.getBoolean("monitoring", false)
+                    val startedAt = prefs.getLong("session_started_at", 0L)
+                    if (wasActive && startedAt > 0L) recordInterruptedSession(startedAt, System.currentTimeMillis(), "ended_early")
+                    prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
+                    try { stopLockTask() } catch (_: Exception) { }
                     sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                     Toast.makeText(this@MainActivity, "Study reminders paused", Toast.LENGTH_SHORT).show()
                     web.evaluateJavascript("window.monitoringState(false)", null)
+                    web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
                     return@runOnUiThread
                 }
                 if (!isFocusServiceEnabled()) {
@@ -139,6 +161,7 @@ class MainActivity : Activity() {
                     .putLong("session_started_at", startedAt)
                     .putLong("session_ends_at", startedAt + sessionMinutes * 60_000L)
                     .putBoolean("session_completion_pending", false).putLong("completed_session_end", 0L).apply()
+                if (prefs.getBoolean("strict_blocking", false)) try { startLockTask() } catch (_: Exception) { Toast.makeText(this@MainActivity, "Android screen pinning isn't available; strict app blocking remains on.", Toast.LENGTH_LONG).show() }
                 sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                 Toast.makeText(this@MainActivity, "On-device study reminders are active. WhatsApp is exempt.", Toast.LENGTH_LONG).show()
                 web.evaluateJavascript("window.monitoringState(true,${sessionMinutes * 60})", null)
@@ -168,6 +191,28 @@ class MainActivity : Activity() {
     }
 
     private fun todayKey(time: Long = System.currentTimeMillis()): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
+
+    private fun recordSessionHistory(startAt: Long, endAt: Long, plannedMinutes: Int, completed: Boolean, outcome: String) {
+        if (startAt <= 0L || endAt <= startAt) return
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        val history = try { JSONArray(study.getString("session_history", "[]")) } catch (_: Exception) { JSONArray() }
+        val cutoff = endAt - 90L * 24 * 60 * 60 * 1000
+        val recent = JSONArray()
+        for (i in 0 until history.length()) {
+            val row = history.optJSONObject(i) ?: continue
+            if (row.optLong("end", 0L) >= cutoff) recent.put(row)
+        }
+        recent.put(JSONObject().put("start", startAt).put("end", endAt).put("plannedMinutes", plannedMinutes)
+            .put("elapsedSeconds", ((endAt - startAt) / 1000L).coerceAtLeast(0L)).put("completed", completed).put("outcome", outcome))
+        study.edit().putString("session_history", recent.toString()).apply()
+    }
+
+    private fun recordInterruptedSession(startAt: Long, endAt: Long, outcome: String) {
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        if (startAt <= study.getLong("last_recorded_interrupted_start", 0L)) return
+        recordSessionHistory(startAt, endAt, getSharedPreferences("focus", MODE_PRIVATE).getInt("session_minutes", 25), false, outcome)
+        study.edit().putLong("last_recorded_interrupted_start", startAt).apply()
+    }
 
     private fun totalStudyMinutes(): Int {
         val values = try { JSONObject(getSharedPreferences("study", MODE_PRIVATE).getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
@@ -325,6 +370,7 @@ class MainActivity : Activity() {
             .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).apply()
         val study = getSharedPreferences("study", MODE_PRIVATE)
         if (endAt <= study.getLong("last_awarded_session_end", 0L)) return false
+        recordSessionHistory(startAt, endAt, duration, true, "completed")
 
         val day = todayKey(endAt)
         val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet()
@@ -413,6 +459,15 @@ class MainActivity : Activity() {
         val study = getSharedPreferences("study", MODE_PRIVATE)
         val activeDays = JSONArray()
         study.getStringSet("active_study_days", emptySet()).orEmpty().sorted().forEach { activeDays.put(it) }
+        val sessions = try { JSONArray(study.getString("session_history", "[]")) } catch (_: Exception) { JSONArray() }
+        var completedMinutes = 0.0; var completedCount = 0; var longestMinutes = 0.0
+        for (i in 0 until sessions.length()) {
+            val row = sessions.optJSONObject(i) ?: continue
+            if (!row.optBoolean("completed", false)) continue
+            val elapsed = row.optLong("elapsedSeconds", 0L) / 60.0
+            completedMinutes += elapsed; completedCount++
+            longestMinutes = maxOf(longestMinutes, elapsed)
+        }
         return JSONObject().put("xp", study.getInt("xp", 0))
             .put("finishedSessions", study.getInt("finished_sessions", 0))
             .put("passedQuizzes", study.getInt("passed_quizzes", 0))
@@ -420,8 +475,40 @@ class MainActivity : Activity() {
             .put("dailyMinutes", JSONObject(study.getString("daily_minutes", "{}")))
             .put("dailySessions", JSONObject(study.getString("daily_sessions", "{}")))
             .put("totalStudyMinutes", totalStudyMinutes())
+            .put("analyticsEnabled", getSharedPreferences("focus", MODE_PRIVATE).getBoolean("analytics_enabled", false))
+            .put("appUsage", analyticsUsageJson())
+            .put("sessionHistory", sessions)
+            .put("averageSessionMinutes", if (completedCount == 0) 0.0 else completedMinutes / completedCount)
+            .put("longestSessionMinutes", longestMinutes)
             .put("hasPastNote", !notePrefs().getString("note", null).isNullOrBlank())
             .put("hasTimeCapsule", !notePrefs().getString("capsule", null).isNullOrBlank()).toString()
+    }
+
+    private fun analyticsUsageJson(): JSONObject {
+        val saved = try { JSONObject(getSharedPreferences("analytics", MODE_PRIVATE).getString("daily", "{}")) } catch (_: Exception) { JSONObject() }
+        val output = JSONObject(); val keys = saved.keys()
+        while (keys.hasNext()) {
+            val dayKey = keys.next(); val day = saved.optJSONObject(dayKey) ?: continue
+            val apps = day.optJSONObject("apps") ?: JSONObject()
+            val appMinutes = JSONObject(); val categories = JSONObject(); val appKeys = apps.keys()
+            while (appKeys.hasNext()) {
+                val pkg = appKeys.next()
+                val minutes = apps.optLong(pkg, 0L) / 60_000.0
+                val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg.substringAfterLast('.') }
+                appMinutes.put(label, appMinutes.optDouble(label, 0.0) + minutes)
+                val category = when {
+                    pkg.contains("youtube") || pkg.contains("netflix") || pkg.contains("video") || pkg.contains("instagram") -> "Video & social"
+                    pkg.contains("whatsapp") || pkg.contains("telegram") || pkg.contains("messenger") -> "Messaging"
+                    pkg.contains("chrome") || pkg.contains("browser") -> "Browsers"
+                    pkg.contains("studyguard") || pkg.contains("reader") || pkg.contains("kindle") -> "Study & reading"
+                    else -> "Other apps"
+                }
+                categories.put(category, categories.optDouble(category, 0.0) + minutes)
+            }
+            output.put(dayKey, JSONObject().put("appMinutes", appMinutes).put("categoryMinutes", categories)
+                .put("blockedAttempts", day.optInt("blockedAttempts", 0)))
+        }
+        return output
     }
 
     private fun showSessionCelebration() {

@@ -28,6 +28,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.VideoView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.net.URL
 
 class FocusAccessibilityService : AccessibilityService() {
@@ -47,6 +52,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private var speech: TextToSpeech? = null
     private var speechReady = false
     private var pendingSpeech: String? = null
+    private var trackedPackage: String? = null
+    private var trackedSince = 0L
+    private var usageFlush: Runnable? = null
     private val cooldownMs = 15_000L
     private val whatsapp = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val ignored = setOf(
@@ -60,18 +68,26 @@ class FocusAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF, Intent.ACTION_SHUTDOWN -> {
+                    closeTrackedApp()
                     pairAfterCurrentCard = false
                     closeTaskAfterPair = false
                     dismissCard()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
+                        recordInterruptedFocus(prefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "screen_locked")
                         val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
                         edit.commit()
                         scheduleSessionExpiry()
                     }
                 }
                 Intent.ACTION_USER_PRESENT -> showPendingLockReminder()
-                ACTION_SESSION_CHANGED -> scheduleSessionExpiry()
+                ACTION_SESSION_CHANGED -> {
+                    closeTrackedApp()
+                    scheduleSessionExpiry()
+                    val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+                    val foreground = rootInActiveWindow?.packageName?.toString()
+                    if (prefs.getBoolean("monitoring", false) && foreground != null) trackApp(foreground, System.currentTimeMillis(), false)
+                }
             }
         }
     }
@@ -120,6 +136,7 @@ class FocusAccessibilityService : AccessibilityService() {
             val current = getSharedPreferences("focus", MODE_PRIVATE)
             if (current.getBoolean("monitoring", false) && current.getLong("session_ends_at", 0L) <= System.currentTimeMillis()) {
                 val endedAt = current.getLong("session_ends_at", System.currentTimeMillis())
+                closeTrackedApp(endedAt)
                 current.edit().putBoolean("monitoring", false)
                     .putLong("session_ends_at", 0L)
                     .putLong("session_completed_start", current.getLong("session_started_at", 0L))
@@ -141,6 +158,10 @@ class FocusAccessibilityService : AccessibilityService() {
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (prefs.getBoolean("monitoring", false) && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val strict = prefs.getBoolean("strict_blocking", false)
+            trackApp(pkg, System.currentTimeMillis(), strict && pkg !in ignored && pkg !in whatsapp)
+        }
         if (!prefs.getBoolean("monitoring", false)) {
             if (prefs.getBoolean("pending_lock_reminder", false) && pkg !in whatsapp && (pkg !in ignored || pkg == "com.studyguard.focus")) showPendingLockReminder()
             return
@@ -173,6 +194,86 @@ class FocusAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastPackage = pkg
     }
 
+    private fun analyticsDay(time: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
+
+    private fun recordInterruptedFocus(startAt: Long, endAt: Long, outcome: String) {
+        if (startAt <= 0L || endAt <= startAt) return
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        if (startAt <= study.getLong("last_recorded_interrupted_start", 0L)) return
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        val history = try { JSONArray(study.getString("session_history", "[]")) } catch (_: Exception) { JSONArray() }
+        val recent = JSONArray(); val cutoff = endAt - 90L * 24 * 60 * 60 * 1000
+        for (i in 0 until history.length()) { val row = history.optJSONObject(i) ?: continue; if (row.optLong("end", 0L) >= cutoff) recent.put(row) }
+        recent.put(JSONObject().put("start", startAt).put("end", endAt).put("plannedMinutes", focus.getInt("session_minutes", 25))
+            .put("elapsedSeconds", (endAt - startAt) / 1000L).put("completed", false).put("outcome", outcome))
+        study.edit().putString("session_history", recent.toString()).putLong("last_recorded_interrupted_start", startAt).apply()
+    }
+
+    private fun trackApp(pkg: String, now: Long, blockedAttempt: Boolean) {
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        if (!focus.getBoolean("analytics_enabled", false)) return
+        val changed = trackedPackage != pkg
+        if (changed) closeTrackedApp(now)
+        if (blockedAttempt && changed) addBlockedAttempt(analyticsDay(now))
+        if (!changed) return
+        if ((pkg in ignored && pkg != packageName) || pkg.startsWith("com.android.") || pkg.startsWith("com.google.android.permissioncontroller")) return
+        trackedPackage = pkg
+        trackedSince = now
+        val flush = Runnable {
+            flushTrackedUsage()
+            if (trackedPackage != null) handler.postDelayed(usageFlush!!, 60_000L)
+        }
+        usageFlush = flush
+        handler.postDelayed(flush, 60_000L)
+    }
+
+    private fun flushTrackedUsage(endAt: Long = System.currentTimeMillis()) {
+        val pkg = trackedPackage
+        val startAt = trackedSince
+        if (pkg != null && startAt > 0L && endAt > startAt) addAppTime(analyticsDay(endAt), pkg, endAt - startAt)
+        if (pkg != null) trackedSince = endAt
+    }
+
+    private fun closeTrackedApp(endAt: Long = System.currentTimeMillis()) {
+        usageFlush?.let { handler.removeCallbacks(it) }
+        usageFlush = null
+        flushTrackedUsage(endAt)
+        trackedPackage = null
+        trackedSince = 0L
+    }
+
+    private fun addAppTime(dayKey: String, pkg: String, elapsed: Long) {
+        val prefs = getSharedPreferences("analytics", MODE_PRIVATE)
+        val all = try { JSONObject(prefs.getString("daily", "{}")) } catch (_: Exception) { JSONObject() }
+        val day = all.optJSONObject(dayKey) ?: JSONObject()
+        val apps = day.optJSONObject("apps") ?: JSONObject()
+        apps.put(pkg, apps.optLong(pkg, 0L) + elapsed)
+        day.put("apps", apps)
+        all.put(dayKey, day)
+        pruneAnalytics(all, dayKey)
+        prefs.edit().putString("daily", all.toString()).apply()
+    }
+
+    private fun addBlockedAttempt(dayKey: String) {
+        val prefs = getSharedPreferences("analytics", MODE_PRIVATE)
+        val all = try { JSONObject(prefs.getString("daily", "{}")) } catch (_: Exception) { JSONObject() }
+        val day = all.optJSONObject(dayKey) ?: JSONObject()
+        day.put("blockedAttempts", day.optInt("blockedAttempts", 0) + 1)
+        all.put(dayKey, day)
+        pruneAnalytics(all, dayKey)
+        prefs.edit().putString("daily", all.toString()).apply()
+    }
+
+    private fun pruneAnalytics(all: JSONObject, currentDay: String) {
+        val cutoff = try {
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(currentDay) ?: Date()
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(date.time - 90L * 24 * 60 * 60 * 1000))
+        } catch (_: Exception) { "0000-00-00" }
+        val keys = all.keys(); val remove = mutableListOf<String>()
+        while (keys.hasNext()) { val key = keys.next(); if (key < cutoff) remove += key }
+        remove.forEach { all.remove(it) }
+    }
+
     private fun showStrictBlockingScreen(blockedPackage: String) {
         if (currentWho == "strict") return
         if (card != null) dismissCard()
@@ -185,7 +286,7 @@ class FocusAccessibilityService : AccessibilityService() {
             text = "Focus session is active"; setTextColor(Color.WHITE); textSize = 26f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
         panel.addView(TextView(this).apply {
-            text = "This app is paused by your optional strict-blocking setting. WhatsApp remains allowed. Android system controls and Settings are always available."
+            text = "This app is paused by your optional strict-blocking setting. WhatsApp remains allowed. Use Android's unpin gesture to access system controls or Settings."
             setTextColor(0xFFE5E6EF.toInt()); textSize = 17f; gravity = Gravity.CENTER; setPadding(0, 20, 0, 24)
         }, LinearLayout.LayoutParams(-1, -2))
         val back = Button(this).apply {
@@ -431,6 +532,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = dismissCard()
     override fun onDestroy() {
+        closeTrackedApp()
         dismissCard()
         handler.removeCallbacksAndMessages(null)
         if (receiverRegistered) try { unregisterReceiver(systemReceiver) } catch (_: Exception) { }
