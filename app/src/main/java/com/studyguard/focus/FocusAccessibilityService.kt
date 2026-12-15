@@ -74,6 +74,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private var guideBubble: View? = null
     private var guidePanel: View? = null
     private var guidePanelStatus: TextView? = null
+    private var guideLips: View? = null
+    private var guideBubbleParams: WindowManager.LayoutParams? = null
+    private var lastGuideAudioAttemptAt = 0L
     private var guideLipTask: Runnable? = null
     private val launcherPackage: String? by lazy {
         try { packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName }
@@ -147,6 +150,10 @@ class FocusAccessibilityService : AccessibilityService() {
             registerReceiver(systemReceiver, filter)
         }
         receiverRegistered = true
+        val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+        if (companionPrefs.getBoolean("enabled", false) && !companionPrefs.contains("welcome_pending") && !companionPrefs.getBoolean("welcome_played", false)) {
+            companionPrefs.edit().putBoolean("welcome_pending", true).apply()
+        }
         scheduleSessionExpiry()
         scheduleCompanionCheck()
         if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) showPendingLockReminder()
@@ -274,7 +281,12 @@ class FocusAccessibilityService : AccessibilityService() {
             val pulse = object : Runnable {
                 var open = false
                 override fun run() {
-                    if (card !== root || companionPlayer?.isPlaying != true) { companionLipTask = null; return }
+                    if (card !== root || currentWho != "companion") { companionLipTask = null; return }
+                    if (companionPlayer?.isPlaying != true) {
+                        companionLipTask = this
+                        handler.postDelayed(this, 200L)
+                        return
+                    }
                     open = !open
                     lips.layoutParams = FrameLayout.LayoutParams(dp(15), dp(if (open) 11 else 5), Gravity.TOP or Gravity.LEFT).apply { leftMargin = (imageWidth * 0.565f).toInt(); topMargin = (imageHeight * 0.366f).toInt() }
                     lips.alpha = if (open) 0.95f else 0.45f
@@ -294,20 +306,47 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             val audio = java.io.File(cacheDir, "companion_call.mp3")
             if (!audio.exists() || audio.length() < 1000) assets.open("companion_call.mp3").use { input -> audio.outputStream().use { output -> input.copyTo(output) } }
-            companionPlayer?.release()
-            companionPlayer = MediaPlayer().apply {
-                setAudioStreamType(AudioManager.STREAM_MUSIC)
-                setVolume(0.75f, 0.75f)
+            try { companionPlayer?.release() } catch (_: Exception) { }
+            val media = MediaPlayer()
+            companionPlayer = media
+            if (Build.VERSION.SDK_INT >= 26) media.setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            else media.setAudioStreamType(AudioManager.STREAM_MUSIC)
+            media.setVolume(1f, 1f)
+            media.apply {
                 setDataSource(audio.absolutePath)
-                setOnCompletionListener {
+                setOnPreparedListener { player ->
+                    if (card == null || currentWho != "companion") {
+                        try { player.release() } catch (_: Exception) { }
+                        if (companionPlayer === player) companionPlayer = null
+                        companionAudioFinished = true
+                        return@setOnPreparedListener
+                    }
+                    player.start()
+                }
+                setOnCompletionListener { player ->
                     companionAudioFinished = true
+                    try { player.release() } catch (_: Exception) { }
+                    if (companionPlayer === player) companionPlayer = null
                     companionLipTask?.let { handler.removeCallbacks(it) }; companionLipTask = null
                     if (companionReplyReady && companionAdvice.isNotBlank()) speak(companionAdvice)
                 }
-                setOnErrorListener { _, _, _ -> companionAudioFinished = true; true }
-                prepare(); start()
+                setOnErrorListener { player, _, _ ->
+                    companionAudioFinished = true
+                    try { player.release() } catch (_: Exception) { }
+                    if (companionPlayer === player) companionPlayer = null
+                    if (companionReplyReady && companionAdvice.isNotBlank()) speak(companionAdvice)
+                    true
+                }
+                prepareAsync()
             }
-        } catch (_: Exception) { companionAudioFinished = true; if (companionReplyReady) speak(companionAdvice) }
+        } catch (_: Exception) {
+            companionAudioFinished = true
+            try { companionPlayer?.release() } catch (_: Exception) { }
+            companionPlayer = null
+            if (companionReplyReady) speak(companionAdvice)
+        }
     }
 
     private fun requestCompanionAdvice(taskText: String, selfReport: String? = null) {
@@ -363,16 +402,32 @@ class FocusAccessibilityService : AccessibilityService() {
         val enabled = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
         if (!enabled) { removeGuideViews(); return }
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        val keyguardLocked = (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+        if (pkg == packageName) {
+            if (focus.getBoolean("main_activity_visible", false) || focus.getBoolean("study_screen_active", false)) removeGuideViews()
+            else if (guideBubble != null || guidePanel != null || card != null) return // The event belongs to one of our own accessibility overlays.
+            else removeGuideViews()
+            return
+        }
+        if (pkg == "com.android.systemui" || pkg == "com.google.android.inputmethod.latin" || pkg == "com.android.inputmethod.latin") {
+            if (keyguardLocked) removeGuideViews()
+            return
+        }
         val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
-        val excluded = pkg == packageName || youtube || pkg in ignored || focus.getBoolean("study_screen_active", false) ||
-            (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+        val excluded = youtube || pkg in ignored || focus.getBoolean("study_screen_active", false) || keyguardLocked
         if (excluded) { removeGuideViews(); return }
         if (System.currentTimeMillis() < getSharedPreferences("companion", MODE_PRIVATE).getLong("guide_hidden_until", 0L)) return
         showGuideBubble()
     }
 
     private fun showGuideBubble() {
-        if (guideBubble != null || guidePanel != null || card != null) return
+        if (guideBubble != null) {
+            val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+            if (guidePanel == null && card == null && prefs.getBoolean("welcome_pending", false) && companionPlayer == null &&
+                System.currentTimeMillis() - lastGuideAudioAttemptAt >= 15_000L) guideLips?.let { playGuideWelcomeAudio(it, guideBubble!!) }
+            return
+        }
+        if (guidePanel != null || card != null) return
         if (System.currentTimeMillis() < getSharedPreferences("companion", MODE_PRIVATE).getLong("guide_hidden_until", 0L)) return
         val imageSize = dp(76)
         val bubble = FrameLayout(this).apply {
@@ -397,6 +452,8 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             manager.addView(bubble, params)
             guideBubble = bubble
+            guideLips = lips
+            guideBubbleParams = params
             val touch = object : View.OnTouchListener {
                 var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var dragged = false
                 override fun onTouch(view: View, event: MotionEvent): Boolean {
@@ -421,34 +478,66 @@ class FocusAccessibilityService : AccessibilityService() {
             bubble.setOnTouchListener(touch)
             val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
             if (companionPrefs.getBoolean("welcome_pending", false)) {
-                companionPrefs.edit().putBoolean("welcome_pending", false).apply()
-                playGuideWelcomeAudio(lips, params, bubble)
+                playGuideWelcomeAudio(lips, bubble)
             }
         } catch (_: Exception) { guideBubble = null }
     }
 
-    private fun playGuideWelcomeAudio(lips: View, params: WindowManager.LayoutParams, bubble: View) {
+    private fun playGuideWelcomeAudio(lips: View, bubble: View) {
+        if (companionPlayer?.isPlaying == true) return
+        lastGuideAudioAttemptAt = System.currentTimeMillis()
         try {
             val audio = java.io.File(cacheDir, "companion_call.mp3")
             if (!audio.exists() || audio.length() < 1000) assets.open("companion_call.mp3").use { input -> audio.outputStream().use { output -> input.copyTo(output) } }
-            companionPlayer?.release()
-            companionPlayer = MediaPlayer().apply {
-                setAudioStreamType(AudioManager.STREAM_MUSIC); setVolume(0.75f, 0.75f); setDataSource(audio.absolutePath)
-                setOnCompletionListener { try { it.release() } catch (_: Exception) { }; if (companionPlayer === it) companionPlayer = null; guideLipTask?.let { task -> handler.removeCallbacks(task) }; guideLipTask = null; lips.alpha = 0.4f }
-                prepare(); start()
-            }
-            val pulse = object : Runnable {
-                var open = false
-                override fun run() {
-                    if (guideBubble !== bubble || companionPlayer?.isPlaying != true) { guideLipTask = null; return }
-                    open = !open
-                    lips.layoutParams = FrameLayout.LayoutParams(dp(5), dp(if (open) 4 else 2), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(43); topMargin = dp(28) }
-                    lips.alpha = if (open) 0.95f else 0.4f
-                    guideLipTask = this; handler.postDelayed(this, 150L)
+            val media = MediaPlayer()
+            companionPlayer = media
+            if (Build.VERSION.SDK_INT >= 26) media.setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            else media.setAudioStreamType(AudioManager.STREAM_MUSIC)
+            media.setVolume(1f, 1f)
+            media.setDataSource(audio.absolutePath)
+            media.setOnPreparedListener { player ->
+                if (guideBubble !== bubble || !getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) {
+                    try { player.release() } catch (_: Exception) { }
+                    if (companionPlayer === player) companionPlayer = null
+                    return@setOnPreparedListener
                 }
+                player.start()
+                getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("welcome_pending", false).putBoolean("welcome_played", true).apply()
+                startGuideLipPulse(lips, bubble)
             }
-            guideLipTask = pulse; handler.post(pulse)
-        } catch (_: Exception) { }
+            media.setOnCompletionListener { player ->
+                try { player.release() } catch (_: Exception) { }
+                if (companionPlayer === player) companionPlayer = null
+                guideLipTask?.let { handler.removeCallbacks(it) }; guideLipTask = null; lips.alpha = 0.4f
+            }
+            media.setOnErrorListener { player, _, _ ->
+                try { player.release() } catch (_: Exception) { }
+                if (companionPlayer === player) companionPlayer = null
+                getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("welcome_pending", true).apply()
+                true
+            }
+            media.prepareAsync()
+        } catch (_: Exception) {
+            try { companionPlayer?.release() } catch (_: Exception) { }; companionPlayer = null
+            getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("welcome_pending", true).apply()
+        }
+    }
+
+    private fun startGuideLipPulse(lips: View, bubble: View) {
+        val pulse = object : Runnable {
+            var open = false
+            override fun run() {
+                if (guideBubble !== bubble || companionPlayer?.isPlaying != true) { guideLipTask = null; return }
+                open = !open
+                lips.layoutParams = FrameLayout.LayoutParams(dp(5), dp(if (open) 4 else 2), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(43); topMargin = dp(28) }
+                lips.alpha = if (open) 0.95f else 0.4f
+                guideLipTask = this; handler.postDelayed(this, 150L)
+            }
+        }
+        guideLipTask = pulse
+        handler.post(pulse)
     }
 
     private fun showGuidePanel() {
@@ -527,7 +616,7 @@ class FocusAccessibilityService : AccessibilityService() {
         try { companionPlayer?.stop(); companionPlayer?.release() } catch (_: Exception) { }
         companionPlayer = null
         guideBubble?.let { try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } catch (_: Exception) { } }
-        guideBubble = null
+        guideBubble = null; guideLips = null; guideBubbleParams = null
     }
 
     private fun closeGuidePanel() {

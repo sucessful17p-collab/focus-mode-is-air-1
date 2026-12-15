@@ -89,10 +89,14 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
-        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).putBoolean("main_activity_visible", true).apply()
         if (::web.isInitialized) {
             web.postDelayed({ syncWebState() }, 250)
         }
+    }
+    override fun onPause() {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("main_activity_visible", false).apply()
+        super.onPause()
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -191,6 +195,7 @@ class MainActivity : Activity() {
             sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_CALL).setPackage(packageName)
                 .putExtra("task", ""))
         }
+        @JavascriptInterface fun playCompanionVoiceSample() = runOnUiThread { playCompanionVoiceSample() }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -463,6 +468,24 @@ class MainActivity : Activity() {
         catch (_: Exception) { Toast.makeText(this, "Couldn't play your note.", Toast.LENGTH_SHORT).show() }
     }
 
+    private fun playCompanionVoiceSample() {
+        try {
+            val audio = File(cacheDir, "companion_call.mp3")
+            if (!audio.exists() || audio.length() < 1000) assets.open("companion_call.mp3").use { input -> audio.outputStream().use { output -> input.copyTo(output) } }
+            notePlayer?.release()
+            notePlayer = MediaPlayer().apply {
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                setVolume(1f, 1f)
+                setDataSource(audio.absolutePath)
+                setOnPreparedListener { if (notePlayer === it) it.start() else it.release() }
+                setOnCompletionListener { it.release(); if (notePlayer === it) notePlayer = null }
+                setOnErrorListener { player, _, _ -> player.release(); if (notePlayer === player) notePlayer = null; Toast.makeText(this@MainActivity, "Couldn't play the companion voice clip.", Toast.LENGTH_LONG).show(); true }
+                prepareAsync()
+            }
+            Toast.makeText(this, "Playing Shinobu's voice clip. Check media volume.", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) { Toast.makeText(this, "Couldn't play the companion voice clip.", Toast.LENGTH_LONG).show() }
+    }
+
     private fun finalizeCompletedSession(): Boolean {
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
         val pending = focus.getBoolean("session_completion_pending", false)
@@ -722,7 +745,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).putBoolean("main_activity_visible", false).apply()
         cheerPlayer?.stopPlayback()
         cheerLayer?.let { if (::root.isInitialized) root.removeView(it) }
         cheerPlayer = null; cheerLayer = null
