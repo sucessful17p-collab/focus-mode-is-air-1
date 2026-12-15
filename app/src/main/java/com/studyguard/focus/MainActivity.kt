@@ -56,6 +56,8 @@ class MainActivity : Activity() {
     private var recordingDialog: AlertDialog? = null
     private var recordingPath: File? = null
     private var recordingCapsule = false
+    private var recordingActive = false
+    private var recordingTimeout: Runnable? = null
     private val handler = Handler(Looper.getMainLooper())
     private val recordPermissionRequest = 73
     private val videoNoteRequest = 74
@@ -346,12 +348,19 @@ class MainActivity : Activity() {
     private fun startVoiceRecording() {
         val temp = File(cacheDir, "past_me_${System.currentTimeMillis()}.m4a")
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 20, 32, 8) }
-        val hint = TextView(this).apply { text = "Say something kind to your future self. Recording stops after 10 seconds."; textSize = 15f }
+        val hint = TextView(this).apply { text = "Say something kind to your future self. Recording stops after 10 seconds."; textSize = 15f; gravity = Gravity.CENTER }
         val record = Button(this).apply { text = "Start 10-second recording"; isAllCaps = false }
-        box.addView(hint); box.addView(record)
+        val finish = Button(this).apply { text = "Finish and save"; isAllCaps = false; isEnabled = false }
+        box.addView(hint); box.addView(record); box.addView(finish)
         recordingDialog = AlertDialog.Builder(this).setTitle(if (recordingCapsule) "Your 50-hour time capsule" else "Past Me to Present Me")
-            .setView(box).setNegativeButton("Cancel") { _, _ -> stopVoiceRecording(false) }.create()
+            .setView(box).setNegativeButton("Cancel") { _, _ -> stopVoiceRecording(false) }.create().apply {
+                setOnCancelListener { stopVoiceRecording(false) }
+            }
         record.setOnClickListener {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordPermissionRequest)
+                return@setOnClickListener
+            }
             record.isEnabled = false
             try {
                 val media = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
@@ -362,27 +371,44 @@ class MainActivity : Activity() {
                 media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 media.setMaxDuration(10_000)
                 media.setOutputFile(temp.absolutePath)
-                media.setOnInfoListener { _, what, _ -> if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) stopVoiceRecording(true) }
-                media.prepare(); media.start(); hint.text = "Recording… speak now."
-                handler.postDelayed({ stopVoiceRecording(true) }, 10_000)
-            } catch (_: Exception) { stopVoiceRecording(false); Toast.makeText(this, "Couldn't start recording.", Toast.LENGTH_SHORT).show() }
+                media.prepare(); media.start()
+                recordingActive = true
+                finish.isEnabled = true
+                hint.text = "Recording… speak now. It saves automatically after 10 seconds."
+                finish.setOnClickListener { stopVoiceRecording(true) }
+                recordingTimeout = Runnable { stopVoiceRecording(true) }.also { handler.postDelayed(it, 10_000L) }
+            } catch (error: Exception) {
+                stopVoiceRecording(false)
+                Toast.makeText(this, "Couldn't start recording. Check microphone permission and try again.", Toast.LENGTH_LONG).show()
+            }
         }
         recordingDialog?.show()
     }
 
     private fun stopVoiceRecording(save: Boolean) {
-        handler.removeCallbacksAndMessages(null)
+        recordingTimeout?.let { handler.removeCallbacks(it) }; recordingTimeout = null
         val media = recorder; recorder = null
-        try { media?.stop() } catch (_: Exception) { }
+        val hadStarted = recordingActive
+        recordingActive = false
+        var recordingValid = !hadStarted
+        if (hadStarted) try { media?.stop(); recordingValid = true } catch (_: Exception) { recordingValid = false }
         try { media?.release() } catch (_: Exception) { }
         val temp = recordingPath; recordingPath = null
-        if (save && temp != null && temp.exists() && temp.length() > 0) {
-            val target = File(filesDir, if (recordingCapsule) "time_capsule.m4a" else "past_me_note.m4a")
-            temp.copyTo(target, overwrite = true)
-            notePrefs().edit().putString(if (recordingCapsule) "capsule" else "note", target.absolutePath).apply()
-            Toast.makeText(this, if (recordingCapsule) "Time capsule saved and locked until 50 study hours." else "Your note is ready for a future you.", Toast.LENGTH_LONG).show()
-            syncWebState()
-        } else { temp?.delete() }
+        if (save && hadStarted && recordingValid && temp != null && temp.exists() && temp.length() > 512) {
+            try {
+                val target = File(filesDir, if (recordingCapsule) "time_capsule.m4a" else "past_me_note.m4a")
+                temp.copyTo(target, overwrite = true)
+                if (target.length() <= 512) throw IllegalStateException("Recording file is empty")
+                notePrefs().edit().putString(if (recordingCapsule) "capsule" else "note", target.absolutePath).apply()
+                Toast.makeText(this, if (recordingCapsule) "Time capsule saved and locked until 50 study hours." else "Your voice note was saved.", Toast.LENGTH_LONG).show()
+                syncWebState()
+            } catch (_: Exception) {
+                Toast.makeText(this, "The recording couldn't be saved. Please try again and allow microphone access.", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            temp?.delete()
+            if (save && hadStarted) Toast.makeText(this, "No clear audio was captured. Hold the phone closer and try again.", Toast.LENGTH_LONG).show()
+        }
         recordingDialog?.dismiss(); recordingDialog = null
     }
 
@@ -668,7 +694,8 @@ class MainActivity : Activity() {
         speech?.shutdown()
         notePlayer?.release(); notePlayer = null
         stopSoundscape()
-        try { recorder?.release() } catch (_: Exception) { }
+        if (recordingActive) stopVoiceRecording(false) else try { recorder?.release() } catch (_: Exception) { }
+        recordingTimeout?.let { handler.removeCallbacks(it) }; recordingTimeout = null
         super.onDestroy()
     }
 }
