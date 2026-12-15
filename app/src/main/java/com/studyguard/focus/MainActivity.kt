@@ -89,6 +89,7 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
         if (::web.isInitialized) {
             web.postDelayed({ syncWebState() }, 250)
         }
@@ -158,6 +159,32 @@ class MainActivity : Activity() {
             runOnUiThread { web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null) }
         }
         @JavascriptInterface fun setSoundscape(name: String) = runOnUiThread { playSoundscape(name) }
+        @JavascriptInterface fun setCompanionSettings(enabled: Boolean, schedule: String, endpoint: String) {
+            val safeSchedule = schedule.take(4000)
+            val safeEndpoint = endpoint.trim().take(300)
+            if (safeEndpoint.isNotEmpty() && !safeEndpoint.startsWith("https://", true)) {
+                runOnUiThread { Toast.makeText(this@MainActivity, "The companion AI endpoint must use HTTPS.", Toast.LENGTH_LONG).show() }
+                return
+            }
+            getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("enabled", enabled)
+                .putString("schedule", safeSchedule).putString("endpoint", safeEndpoint).apply()
+            sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_SETTINGS).setPackage(packageName))
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, if (enabled) "Shinobu timetable calls saved. Accessibility service must be enabled." else "Shinobu calls disabled.", Toast.LENGTH_LONG).show()
+                if (enabled && !isFocusServiceEnabled()) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        @JavascriptInterface fun callCompanion() {
+            if (!isFocusServiceEnabled()) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Enable the StudyGuard accessibility service to show the call layer.", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                return
+            }
+            sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_CALL).setPackage(packageName)
+                .putExtra("task", ""))
+        }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -689,6 +716,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
         cheerPlayer?.stopPlayback()
         cheerLayer?.let { if (::root.isInitialized) root.removeView(it) }
         cheerPlayer = null; cheerLayer = null

@@ -111,6 +111,16 @@ class StudyVideoActivity : Activity() {
             .replace("ZORO_URL", JSONObject.quote("https://imagedelivery.net/LBWXYQ-XnKSYxbZ-NuYGqQ/576bf733-58d8-4bbe-ab52-ae234b348500/avatarhd"))
     }
 
+    override fun onResume() {
+        super.onResume()
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", true).apply()
+    }
+
+    override fun onPause() {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
+        super.onPause()
+    }
+
     inner class PlayerBridge {
         @JavascriptInterface fun onStudyPause() = runOnUiThread {
             speak("Luffy", "I am baka, but you shall study.")
@@ -139,6 +149,7 @@ class StudyVideoActivity : Activity() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
         zoroOverlay?.let(root::removeView)
         zoroOverlay = null
         web.apply { stopLoading(); loadUrl("about:blank"); removeAllViews(); destroy() }

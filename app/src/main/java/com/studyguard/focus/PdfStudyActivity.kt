@@ -312,6 +312,7 @@ class PdfStudyActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).apply()
         if (resumedAt > 0) {
             val endedAt = System.currentTimeMillis()
             accumulatedMs += endedAt - resumedAt
@@ -319,7 +320,7 @@ class PdfStudyActivity : Activity() {
             resumedAt = 0
         }
     }
-    override fun onResume() { super.onResume(); if (resumedAt == 0L) resumedAt = System.currentTimeMillis() }
+    override fun onResume() { super.onResume(); getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", true).apply(); if (resumedAt == 0L) resumedAt = System.currentTimeMillis() }
     override fun onDestroy() {
         videoWeb?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; videoWeb = null
         try { renderer?.close() } catch (_: Exception) { }

@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -34,9 +35,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.net.URL
+import java.net.HttpURLConnection
 
 class FocusAccessibilityService : AccessibilityService() {
-    companion object { const val ACTION_SESSION_CHANGED = "com.studyguard.focus.SESSION_CHANGED" }
+    companion object {
+        const val ACTION_SESSION_CHANGED = "com.studyguard.focus.SESSION_CHANGED"
+        const val ACTION_COMPANION_SETTINGS = "com.studyguard.focus.COMPANION_SETTINGS"
+        const val ACTION_COMPANION_CALL = "com.studyguard.focus.COMPANION_CALL"
+    }
     private data class Reminder(val name: String, val message: String, val imageUrl: String, val emoji: String, val tint: Int)
     private val handler = Handler(Looper.getMainLooper())
     private var card: View? = null
@@ -57,6 +63,13 @@ class FocusAccessibilityService : AccessibilityService() {
     private var usageFlush: Runnable? = null
     private var foregroundWatchdog: Runnable? = null
     private var pendingUserAppClickUntil = 0L
+    private var companionScheduleTask: Runnable? = null
+    private var companionPlayer: MediaPlayer? = null
+    private var companionAdvice = ""
+    private var companionAudioFinished = false
+    private var companionReplyReady = false
+    private var companionLipTask: Runnable? = null
+    private var companionAdviceView: TextView? = null
     private val launcherPackage: String? by lazy {
         try { packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName }
         catch (_: Exception) { null }
@@ -93,6 +106,15 @@ class FocusAccessibilityService : AccessibilityService() {
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     val foreground = rootInActiveWindow?.packageName?.toString()
                     if (prefs.getBoolean("monitoring", false) && foreground != null) trackApp(foreground, System.currentTimeMillis(), false)
+                    scheduleCompanionCheck()
+                }
+                ACTION_COMPANION_SETTINGS -> {
+                    if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false) && currentWho == "companion") dismissCard()
+                    scheduleCompanionCheck()
+                }
+                ACTION_COMPANION_CALL -> {
+                    val task = intent.getStringExtra("task")?.take(160)?.takeIf { it.isNotBlank() } ?: currentTimetableTask()
+                    showCompanionCall(task, true)
                 }
             }
         }
@@ -109,6 +131,8 @@ class FocusAccessibilityService : AccessibilityService() {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SHUTDOWN)
             addAction(ACTION_SESSION_CHANGED)
+            addAction(ACTION_COMPANION_SETTINGS)
+            addAction(ACTION_COMPANION_CALL)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -117,8 +141,211 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         receiverRegistered = true
         scheduleSessionExpiry()
+        scheduleCompanionCheck()
         if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) showPendingLockReminder()
     }
+
+    private fun scheduleCompanionCheck() {
+        companionScheduleTask?.let { handler.removeCallbacks(it) }
+        companionScheduleTask = null
+        if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) return
+        val task = object : Runnable {
+            override fun run() {
+                val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+                if (!prefs.getBoolean("enabled", false)) { companionScheduleTask = null; return }
+                val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+                val safeForeground = foreground != null && foreground != packageName && foreground != "com.google.android.youtube" &&
+                    foreground != "com.google.android.youtube.tv" && foreground !in ignored && foreground !in whatsapp
+                if (safeForeground && !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked && card == null) {
+                    val now = Date()
+                    val time = SimpleDateFormat("HH:mm", Locale.US).format(now)
+                    val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
+                    val rows = prefs.getString("schedule", "").orEmpty().lineSequence().mapNotNull { line ->
+                        val parts = line.split('|', limit = 2)
+                        if (parts.size == 2 && parts[0].trim().matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) && parts[1].isNotBlank()) parts[0].trim() to parts[1].trim() else null
+                    }
+                    val due = rows.firstOrNull { it.first == time }
+                    if (due != null && prefs.getString("last_call_${due.first}", "") != day) {
+                        prefs.edit().putString("last_call_${due.first}", day).apply()
+                        showCompanionCall(due.second, false)
+                    }
+                }
+                companionScheduleTask = this
+                handler.postDelayed(this, 15_000L)
+            }
+        }
+        companionScheduleTask = task
+        handler.post(task)
+    }
+
+    private fun currentTimetableTask(): String {
+        val rows = getSharedPreferences("companion", MODE_PRIVATE).getString("schedule", "").orEmpty().lineSequence().mapNotNull { line ->
+            val parts = line.split('|', limit = 2)
+            if (parts.size == 2 && parts[0].trim().matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) && parts[1].isNotBlank()) parts[0].trim() to parts[1].trim() else null
+        }.toList()
+        val now = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        return rows.lastOrNull { it.first <= now }?.second ?: rows.firstOrNull()?.second ?: "Choose the next study task on your timetable"
+    }
+
+    private fun showCompanionCall(taskText: String, manual: Boolean) {
+        if (!manual && !getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) return
+        val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+        val studyScreenOpen = getSharedPreferences("focus", MODE_PRIVATE).getBoolean("study_screen_active", false)
+        val onMainStudyGuard = manual && foreground == packageName && !studyScreenOpen
+        if (card != null || foreground == null || (foreground == packageName && !onMainStudyGuard) || foreground == "com.google.android.youtube" ||
+            foreground == "com.google.android.youtube.tv" || foreground in whatsapp || (foreground in ignored && !onMainStudyGuard) || studyScreenOpen ||
+            (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return
+        currentWho = "companion"
+        companionAdvice = "Your next timetable task: $taskText. Are you following your plan?"
+        companionAudioFinished = false
+        companionReplyReady = false
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(24), dp(22), dp(48))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF17121F.toInt(), 0xFF35213C.toInt(), 0xFF11131B.toInt()))
+        }
+        root.addView(TextView(this).apply {
+            text = "INCOMING STUDY CALL"
+            setTextColor(0xFFF5D9FF.toInt()); textSize = 13f; letterSpacing = 0.12f
+            gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(-1, dp(42)))
+        val portraitFrame = FrameLayout(this).apply { gravity = Gravity.CENTER; background = rounded(0xFF251D31.toInt(), 200, 0xFFD5A7F3.toInt()) }
+        val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu study companion" }
+        try { assets.open("companion_shinobu.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
+        val screenHeightDp = (resources.displayMetrics.heightPixels / resources.displayMetrics.density).toInt()
+        val imageHeight = dp(386).coerceAtMost(dp((screenHeightDp * 0.39f).toInt())).coerceAtLeast(dp(220))
+        val imageWidth = (imageHeight * 0.756f).toInt().coerceAtMost(resources.displayMetrics.widthPixels - dp(44))
+        portraitFrame.addView(portrait, FrameLayout.LayoutParams(imageWidth, imageHeight, Gravity.CENTER))
+        val lips = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFC45C85.toInt()); setStroke(dp(1), 0xFF582C47.toInt()) }
+            alpha = 0.35f
+        }
+        portraitFrame.addView(lips, FrameLayout.LayoutParams(dp(15), dp(5), Gravity.TOP or Gravity.LEFT).apply { leftMargin = (imageWidth * 0.565f).toInt(); topMargin = (imageHeight * 0.366f).toInt() })
+        root.addView(portraitFrame, LinearLayout.LayoutParams(imageWidth, imageHeight).apply { topMargin = dp(8) })
+        root.addView(TextView(this).apply {
+            text = "Shinobu"
+            setTextColor(Color.WHITE); textSize = 24f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(-1, dp(42)))
+        root.addView(TextView(this).apply {
+            text = "Next: $taskText"
+            setTextColor(0xFFF2EAF6.toInt()); textSize = 17f; gravity = Gravity.CENTER; setPadding(dp(6), dp(4), dp(6), dp(8))
+        }, LinearLayout.LayoutParams(-1, -2))
+        val checkIn = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)) }
+        val onTrack = Button(this).apply { text = "I'm on track"; isAllCaps = false; textSize = 13f }
+        val behind = Button(this).apply { text = "I need to catch up"; isAllCaps = false; textSize = 13f }
+        checkIn.addView(onTrack, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(5) })
+        checkIn.addView(behind, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(5) })
+        root.addView(checkIn, LinearLayout.LayoutParams(-1, dp(56)))
+        val advice = TextView(this).apply {
+            text = "Playing your message… checking your timetable."
+            setTextColor(0xFFE8D9EF.toInt()); textSize = 14f; gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(8))
+        }
+        companionAdviceView = advice
+        root.addView(advice, LinearLayout.LayoutParams(-1, -2))
+        onTrack.setOnClickListener {
+            onTrack.isEnabled = false; behind.isEnabled = false
+            requestCompanionAdvice(taskText, "The student says they are on track")
+        }
+        behind.setOnClickListener {
+            onTrack.isEnabled = false; behind.isEnabled = false
+            requestCompanionAdvice(taskText, "The student says they need to catch up")
+        }
+        root.addView(Button(this).apply {
+            text = "End call · return to my app"; isAllCaps = false; textSize = 17f
+            setTextColor(Color.WHITE); background = rounded(0xFF7C315C.toInt(), 18, 0xFFE6B9F3.toInt())
+            setOnClickListener { dismissCard() }
+        }, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(10) })
+        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+        try {
+            card = root
+            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
+            val pulse = object : Runnable {
+                var open = false
+                override fun run() {
+                    if (card !== root || companionPlayer?.isPlaying != true) { companionLipTask = null; return }
+                    open = !open
+                    lips.layoutParams = FrameLayout.LayoutParams(dp(15), dp(if (open) 11 else 5), Gravity.TOP or Gravity.LEFT).apply { leftMargin = (imageWidth * 0.565f).toInt(); topMargin = (imageHeight * 0.366f).toInt() }
+                    lips.alpha = if (open) 0.95f else 0.45f
+                    companionLipTask = this
+                    handler.postDelayed(this, if (open) 110L else 150L)
+                }
+            }
+            companionLipTask = pulse
+            handler.post(pulse)
+            cardTimeout = Runnable { dismissCard() }.also { handler.postDelayed(it, 90_000L) }
+            playCompanionAudio()
+            requestCompanionAdvice(taskText)
+        } catch (_: Exception) { card = null; currentWho = null; companionAdviceView = null }
+    }
+
+    private fun playCompanionAudio() {
+        try {
+            val audio = java.io.File(cacheDir, "companion_call.mp3")
+            if (!audio.exists() || audio.length() < 1000) assets.open("companion_call.mp3").use { input -> audio.outputStream().use { output -> input.copyTo(output) } }
+            companionPlayer?.release()
+            companionPlayer = MediaPlayer().apply {
+                setAudioStreamType(AudioManager.STREAM_MUSIC)
+                setVolume(0.75f, 0.75f)
+                setDataSource(audio.absolutePath)
+                setOnCompletionListener {
+                    companionAudioFinished = true
+                    companionLipTask?.let { handler.removeCallbacks(it) }; companionLipTask = null
+                    if (companionReplyReady && companionAdvice.isNotBlank()) speak(companionAdvice)
+                }
+                setOnErrorListener { _, _, _ -> companionAudioFinished = true; true }
+                prepare(); start()
+            }
+        } catch (_: Exception) { companionAudioFinished = true; if (companionReplyReady) speak(companionAdvice) }
+    }
+
+    private fun requestCompanionAdvice(taskText: String, selfReport: String? = null) {
+        val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+        val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
+        if (endpoint.isBlank()) {
+            companionAdvice = if (selfReport == null) "Your next task is: $taskText. Are you following your timetable?" else "$selfReport. Focus on the next small step for: $taskText."
+            companionReplyReady = true
+            companionAdviceView?.text = companionAdvice
+            if (companionAudioFinished) speak(companionAdvice)
+            return
+        }
+        Thread {
+            var reply: String? = null
+            var connection: HttpURLConnection? = null
+            try {
+                val url = URL(endpoint)
+                if (url.protocol != "https") throw IllegalArgumentException("HTTPS required")
+                val conn = (url.openConnection() as HttpURLConnection).apply { requestMethod = "POST"; connectTimeout = 7000; readTimeout = 7000; doOutput = true; setRequestProperty("Content-Type", "application/json; charset=utf-8") }
+                conn.instanceFollowRedirects = false
+                connection = conn
+                val context = JSONObject().put("task", taskText).put("timetable", prefs.getString("schedule", "").orEmpty())
+                    .put("focus_active", getSharedPreferences("focus", MODE_PRIVATE).getBoolean("monitoring", false)).put("in_study_screen", false)
+                if (selfReport != null) context.put("self_report", selfReport)
+                val prompt = if (selfReport == null) "As my study companion, tell me the next action for my timetable and ask if I am following it. Do not claim you can observe my behavior. Keep it to two short sentences."
+                    else "Respond supportively to this self report and suggest one concrete next step for the task. Do not claim to observe behavior. Keep it to two short sentences."
+                val body = JSONObject().put("message", prompt).put("context", context)
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    reply = json.optString("reply").take(300).ifBlank { null }
+                }
+            } catch (_: Exception) { }
+            finally { connection?.disconnect() }
+            val answer = reply ?: if (selfReport == null) "Your next task is: $taskText. Are you following your timetable?" else "$selfReport. Focus on the next small step for: $taskText."
+            handler.post {
+                if (currentWho == "companion") {
+                    companionAdvice = answer
+                    companionReplyReady = true
+                    companionAdviceView?.text = answer
+                    if (companionAudioFinished) speak(answer)
+                }
+            }
+        }.apply { name = "StudyGuard-Companion-AI"; isDaemon = true; start() }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun showPendingLockReminder() {
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -614,6 +841,14 @@ class FocusAccessibilityService : AccessibilityService() {
         val dismissed = currentWho
         card = null
         currentWho = null
+        if (dismissed == "companion") {
+            speech?.stop()
+            companionLipTask?.let { handler.removeCallbacks(it) }; companionLipTask = null
+            try { companionPlayer?.stop() } catch (_: Exception) { }
+            try { companionPlayer?.release() } catch (_: Exception) { }
+            companionPlayer = null
+            companionAdviceView = null
+        }
         try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(old) } catch (_: Exception) { }
         cardTimeout?.let { handler.removeCallbacks(it) }
         cardTimeout = null
@@ -664,6 +899,8 @@ class FocusAccessibilityService : AccessibilityService() {
         if (receiverRegistered) try { unregisterReceiver(systemReceiver) } catch (_: Exception) { }
         speech?.stop()
         speech?.shutdown()
+        companionScheduleTask?.let { handler.removeCallbacks(it) }
+        try { companionPlayer?.release() } catch (_: Exception) { }; companionPlayer = null
         super.onDestroy()
     }
 }
