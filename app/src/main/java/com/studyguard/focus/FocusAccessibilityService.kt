@@ -56,6 +56,11 @@ class FocusAccessibilityService : AccessibilityService() {
     private var trackedSince = 0L
     private var usageFlush: Runnable? = null
     private var foregroundWatchdog: Runnable? = null
+    private var pendingUserAppClickUntil = 0L
+    private val launcherPackage: String? by lazy {
+        try { packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName }
+        catch (_: Exception) { null }
+    }
     private val cooldownMs = 15_000L
     private val whatsapp = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val ignored = setOf(
@@ -164,11 +169,15 @@ class FocusAccessibilityService : AccessibilityService() {
             event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED &&
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
+        val now = System.currentTimeMillis()
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && (pkg == launcherPackage || pkg == "com.android.systemui")) {
+            pendingUserAppClickUntil = now + 12_000L
+        }
         val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
         val appChanged = pkg != lastPackage
         if (appChanged) {
             lastPackage = pkg
-            handleAppSwitch(pkg, System.currentTimeMillis(), youtube)
+            handleAppSwitch(pkg, now, youtube)
         }
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) {
@@ -176,7 +185,6 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
         if (pkg in whatsapp || pkg == packageName) return
-        val now = System.currentTimeMillis()
         if (prefs.getBoolean("strict_blocking", false) && !youtube && pkg !in ignored) return
         if (youtube) {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
@@ -200,7 +208,12 @@ class FocusAccessibilityService : AccessibilityService() {
         if (!prefs.getBoolean("monitoring", false)) return
         val strict = prefs.getBoolean("strict_blocking", false)
         trackApp(pkg, now, strict && pkg !in ignored && pkg !in whatsapp && !youtube)
-        if (pkg in whatsapp || pkg == packageName || pkg in ignored || youtube) return
+        if (pkg in whatsapp || pkg == packageName || pkg in ignored || youtube || pkg == launcherPackage) {
+            if (pkg != launcherPackage) pendingUserAppClickUntil = 0L
+            return
+        }
+        if (now > pendingUserAppClickUntil) return
+        pendingUserAppClickUntil = 0L
         showOtherAppReminder()
     }
 
@@ -494,7 +507,7 @@ class FocusAccessibilityService : AccessibilityService() {
         root.addView(quote, quoteParams)
 
         val backToStudy = Button(this).apply {
-            text = "Back to study"
+            text = if (assetName == "other_app_reminder.mp4") "Back to StudyGuard" else "Back to study"
             isAllCaps = false
             textSize = 18f
             setTextColor(0xFF102019.toInt())
@@ -508,9 +521,36 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
         val buttonParams = FrameLayout.LayoutParams(-1, 64, Gravity.BOTTOM).apply {
-            leftMargin = 28; rightMargin = 28; bottomMargin = 34
+            leftMargin = 28; rightMargin = 28; bottomMargin = if (assetName == "other_app_reminder.mp4") 102 else 34
         }
         root.addView(backToStudy, buttonParams)
+
+        if (assetName == "other_app_reminder.mp4") {
+            val emergencyPanel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE
+                setPadding(22, 22, 22, 18)
+                background = rounded(0xFF191E29.toInt(), 24, 0xFFB5F2D2.toInt())
+            }
+            emergencyPanel.addView(TextView(this).apply {
+                text = "Is the mobile hanged?"; setTextColor(Color.WHITE); textSize = 21f; gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(-1, -2))
+            emergencyPanel.addView(Button(this).apply {
+                text = "Yes — remove this layer"; isAllCaps = false
+                setOnClickListener { dismissCard() }
+            }, LinearLayout.LayoutParams(-1, 54))
+            emergencyPanel.addView(Button(this).apply {
+                text = "No — keep watching"; isAllCaps = false
+                setOnClickListener { emergencyPanel.visibility = View.GONE }
+            }, LinearLayout.LayoutParams(-1, 50))
+            root.addView(emergencyPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = 28; rightMargin = 28 })
+            val emergency = Button(this).apply {
+                text = "Emergency · Is my mobile hanged?"; isAllCaps = false
+                setOnClickListener { emergencyPanel.visibility = View.VISIBLE }
+            }
+            root.addView(emergency, FrameLayout.LayoutParams(-1, 54, Gravity.BOTTOM).apply {
+                leftMargin = 28; rightMargin = 28; bottomMargin = 24
+            })
+        }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -522,6 +562,11 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             card = root
             (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
+            if (assetName == "other_app_reminder.mp4") {
+                val timeout = Runnable { dismissCard() }
+                cardTimeout = timeout
+                handler.postDelayed(timeout, 120_000L)
+            }
             val file = java.io.File(cacheDir, assetName)
             if (!file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             video.setVideoURI(Uri.fromFile(file))
