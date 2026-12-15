@@ -141,6 +141,9 @@ class MainActivity : Activity() {
         if (finishedSession) showSessionCelebration()
     }
     inner class Bridge {
+        @JavascriptInterface fun openJeeDiagnosis() = runOnUiThread {
+            startActivity(Intent(this@MainActivity, JeeDiagnosisActivity::class.java))
+        }
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun emergencyExit() = runOnUiThread { completeEmergencyExit() }
