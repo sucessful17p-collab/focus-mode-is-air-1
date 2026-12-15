@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.webkit.WebView
+import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -58,6 +59,7 @@ class PdfStudyActivity : Activity() {
     private var videoPanel: LinearLayout? = null
     private var videoWeb: WebView? = null
     private var videoToggle: Button? = null
+    private var videoAudioHint: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,8 +115,13 @@ class PdfStudyActivity : Activity() {
         pages.addView(pageLabel, LinearLayout.LayoutParams(0, 46, 1f))
         pages.addView(next, LinearLayout.LayoutParams(0, 46, 1f))
         body.addView(pages)
-        videoToggle = button("Play selected study video with PDF audio") { togglePdfVideo() }
+        videoToggle = button("Play study video audio while reading") { togglePdfVideo() }
         body.addView(videoToggle, LinearLayout.LayoutParams(-1, 48).apply { topMargin = dp(8); bottomMargin = dp(6) })
+        videoAudioHint = TextView(this).apply {
+            text = "The selected lesson opens in a small player above this PDF. Tap YouTube’s Play button to start audible playback."
+            setTextColor(0xFF9AA4B5.toInt()); textSize = 12f; setPadding(4, 0, 4, dp(6))
+        }
+        body.addView(videoAudioHint)
         videoPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); visibility = ViewGroup.GONE }
         body.addView(videoPanel, LinearLayout.LayoutParams(-1, dp(170)).apply { bottomMargin = dp(8) })
         val scroll = ScrollView(this).apply { setBackgroundColor(Color.WHITE); isFillViewport = true }
@@ -137,7 +144,7 @@ class PdfStudyActivity : Activity() {
     private fun togglePdfVideo() {
         val id = selectedVideoId
         if (id == null) {
-            Toast.makeText(this, "Add and play a study video first, then reopen this PDF.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open a video from your Study video list first, then reopen this PDF.", Toast.LENGTH_LONG).show()
             return
         }
         val panel = videoPanel ?: return
@@ -146,20 +153,25 @@ class PdfStudyActivity : Activity() {
             videoWeb = null
             panel.removeAllViews()
             panel.visibility = ViewGroup.GONE
-            videoToggle?.text = "Play selected study video with PDF audio"
+            videoToggle?.text = "Play study video audio while reading"
+            videoAudioHint?.text = "Video audio is off. Start it again whenever you want while reading this PDF."
             return
         }
         val web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
+            // Keep YouTube's player controls visible and require an explicit tap so playback
+            // starts with audible sound instead of autoplay being silently blocked/muted.
+            settings.mediaPlaybackRequiresUserGesture = true
+            webChromeClient = WebChromeClient()
             webViewClient = WebViewClient()
         }
         videoWeb = web
         panel.addView(web, LinearLayout.LayoutParams(-1, -1))
         panel.visibility = ViewGroup.VISIBLE
         videoToggle?.text = "Stop study video audio"
-        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#000"><iframe style="width:100%;height:170px;border:0" src="https://www.youtube-nocookie.com/embed/$id?autoplay=1&controls=1&playsinline=1&rel=0" title="Selected study video" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></body></html>"""
+        videoAudioHint?.text = "Tap Play in the video above; its sound will continue while you read and scroll this PDF."
+        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#000"><iframe style="width:100%;height:170px;border:0" src="https://www.youtube-nocookie.com/embed/$id?autoplay=0&controls=1&playsinline=1&rel=0" title="Selected study video audio player" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></body></html>"""
         web.loadDataWithBaseURL("https://www.youtube-nocookie.com/", html, "text/html", "UTF-8", null)
     }
 
