@@ -345,11 +345,16 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
         panel.addView(back, LinearLayout.LayoutParams(-1, 58))
+        panel.addView(Button(this).apply {
+            text = "Go out · stop focus"; isAllCaps = false
+            setOnClickListener { emergencyExit() }
+        }, LinearLayout.LayoutParams(-1, 58).apply { topMargin = 12 })
         val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
             android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
         try { card = panel; (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params) }
         catch (_: Exception) { card = null; currentWho = null }
+        cardTimeout = Runnable { dismissCard() }.also { handler.postDelayed(it, 120_000L) }
     }
 
     private fun looksLikeVideo(labels: String): Boolean {
@@ -452,6 +457,10 @@ class FocusAccessibilityService : AccessibilityService() {
             setOnClickListener { dismissCard() }
         }
         panel.addView(close, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 52))
+        panel.addView(Button(this).apply {
+            text = "Go out · stop focus"; isAllCaps = false
+            setOnClickListener { emergencyExit() }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 48).apply { topMargin = 8 })
         val params = WindowManager.LayoutParams(
             (resources.displayMetrics.widthPixels * 0.90f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -548,9 +557,17 @@ class FocusAccessibilityService : AccessibilityService() {
                 setOnClickListener { emergencyPanel.visibility = View.VISIBLE }
             }
             root.addView(emergency, FrameLayout.LayoutParams(-1, 54, Gravity.BOTTOM).apply {
-                leftMargin = 28; rightMargin = 28; bottomMargin = 24
+                leftMargin = 28; rightMargin = 28; bottomMargin = 84
             })
         }
+        val goOut = Button(this).apply {
+            text = "Go out · stop focus"; isAllCaps = false
+            setTextColor(Color.WHITE); setBackgroundColor(0xFF8B1D2C.toInt())
+            setOnClickListener { emergencyExit() }
+        }
+        root.addView(goOut, FrameLayout.LayoutParams(-1, 54, Gravity.BOTTOM).apply {
+            leftMargin = 28; rightMargin = 28; bottomMargin = 20
+        })
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -562,11 +579,9 @@ class FocusAccessibilityService : AccessibilityService() {
         try {
             card = root
             (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
-            if (assetName == "other_app_reminder.mp4") {
-                val timeout = Runnable { dismissCard() }
-                cardTimeout = timeout
-                handler.postDelayed(timeout, 120_000L)
-            }
+            val timeout = Runnable { dismissCard() }
+            cardTimeout = timeout
+            handler.postDelayed(timeout, 120_000L)
             val file = java.io.File(cacheDir, assetName)
             if (!file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             video.setVideoURI(Uri.fromFile(file))
@@ -607,6 +622,29 @@ class FocusAccessibilityService : AccessibilityService() {
                 try { (getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach { it.finishAndRemoveTask() } } catch (_: Exception) { }
             }
         }
+    }
+
+    private fun emergencyExit() {
+        closeTrackedApp()
+        pairAfterCurrentCard = false
+        closeTaskAfterPair = false
+        handler.removeCallbacks(expiryRunnable ?: Runnable {})
+        handler.removeCallbacks(foregroundWatchdog ?: Runnable {})
+        expiryRunnable = null
+        foregroundWatchdog = null
+        speech?.stop()
+        dismissCard()
+        val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        prefs.edit().putBoolean("monitoring", false).putBoolean("strict_blocking", false)
+            .putBoolean("pending_lock_reminder", false).putBoolean("session_completion_pending", false)
+            .putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
+            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).apply()
+        sendBroadcast(Intent(ACTION_SESSION_CHANGED).setPackage(packageName))
+        try {
+            startActivity(Intent(this, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_EMERGENCY_EXIT, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
     }
 
     private fun speak(text: String) {

@@ -44,6 +44,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
+    companion object { const val EXTRA_EMERGENCY_EXIT = "com.studyguard.focus.EMERGENCY_EXIT" }
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private var cheerLayer: FrameLayout? = null
@@ -73,7 +74,9 @@ class MainActivity : Activity() {
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) { syncWebState() }
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit() else syncWebState()
+            }
         }
         web.webChromeClient = WebChromeClient()
         web.addJavascriptInterface(Bridge(), "Android")
@@ -87,6 +90,24 @@ class MainActivity : Activity() {
         if (::web.isInitialized) {
             web.postDelayed({ syncWebState() }, 250)
         }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit()
+    }
+    private fun completeEmergencyExit() {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("monitoring", false)
+            .putBoolean("strict_blocking", false).putBoolean("pending_lock_reminder", false)
+            .putBoolean("session_completion_pending", false).putLong("session_ends_at", 0L)
+            .putLong("session_started_at", 0L).putLong("completed_session_end", 0L)
+            .putLong("session_completed_start", 0L).apply()
+        sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+        val leave = {
+            try { stopLockTask() } catch (_: Exception) { }
+            finishAndRemoveTask()
+        }
+        if (::web.isInitialized) web.evaluateJavascript("localStorage.setItem('strictMode','0');", { leave() }) else leave()
     }
     private fun syncWebState() {
         if (!::web.isInitialized) return
@@ -111,6 +132,7 @@ class MainActivity : Activity() {
     inner class Bridge {
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
+        @JavascriptInterface fun emergencyExit() = runOnUiThread { completeEmergencyExit() }
         @JavascriptInterface fun completeFocusSession() = runOnUiThread { syncWebState() }
         @JavascriptInterface fun recordPastNote(capsule: Boolean) = runOnUiThread { chooseNoteType(capsule) }
         @JavascriptInterface fun playPastNote() = runOnUiThread { playSavedNote() }
@@ -534,6 +556,11 @@ class MainActivity : Activity() {
             }
         }
         layer.addView(done, FrameLayout.LayoutParams(-1, 58, Gravity.BOTTOM).apply { leftMargin = 30; rightMargin = 30; bottomMargin = 30 })
+        val exit = Button(this).apply {
+            text = "Go out · stop focus"; isAllCaps = false
+            setOnClickListener { cheerPlayer?.stopPlayback(); completeEmergencyExit() }
+        }
+        layer.addView(exit, FrameLayout.LayoutParams(-1, 52, Gravity.BOTTOM).apply { leftMargin = 30; rightMargin = 30; bottomMargin = 100 })
         root.addView(layer, FrameLayout.LayoutParams(-1, -1))
         cheerLayer = layer; cheerPlayer = player
         try {
