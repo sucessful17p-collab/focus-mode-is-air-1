@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -70,6 +71,10 @@ class FocusAccessibilityService : AccessibilityService() {
     private var companionReplyReady = false
     private var companionLipTask: Runnable? = null
     private var companionAdviceView: TextView? = null
+    private var guideBubble: View? = null
+    private var guidePanel: View? = null
+    private var guidePanelStatus: TextView? = null
+    private var guideLipTask: Runnable? = null
     private val launcherPackage: String? by lazy {
         try { packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName }
         catch (_: Exception) { null }
@@ -91,6 +96,7 @@ class FocusAccessibilityService : AccessibilityService() {
                     pairAfterCurrentCard = false
                     closeTaskAfterPair = false
                     dismissCard()
+                    removeGuideViews()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
                         recordInterruptedFocus(prefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "screen_locked")
@@ -110,6 +116,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 }
                 ACTION_COMPANION_SETTINGS -> {
                     if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false) && currentWho == "companion") dismissCard()
+                    if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) removeGuideViews()
                     scheduleCompanionCheck()
                 }
                 ACTION_COMPANION_CALL -> {
@@ -157,6 +164,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 val safeForeground = foreground != null && foreground != packageName && foreground != "com.google.android.youtube" &&
                     foreground != "com.google.android.youtube.tv" && foreground !in ignored && foreground !in whatsapp
                 if (safeForeground && !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked && card == null) {
+                    showGuideBubble()
                     val now = Date()
                     val time = SimpleDateFormat("HH:mm", Locale.US).format(now)
                     val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
@@ -195,6 +203,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (card != null || foreground == null || (foreground == packageName && !onMainStudyGuard) || foreground == "com.google.android.youtube" ||
             foreground == "com.google.android.youtube.tv" || foreground in whatsapp || (foreground in ignored && !onMainStudyGuard) || studyScreenOpen ||
             (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return
+        removeGuideViews()
         currentWho = "companion"
         companionAdvice = "Your next timetable task: $taskText. Are you following your plan?"
         companionAudioFinished = false
@@ -308,7 +317,8 @@ class FocusAccessibilityService : AccessibilityService() {
             companionAdvice = if (selfReport == null) "Your next task is: $taskText. Are you following your timetable?" else "$selfReport. Focus on the next small step for: $taskText."
             companionReplyReady = true
             companionAdviceView?.text = companionAdvice
-            if (companionAudioFinished) speak(companionAdvice)
+            guidePanelStatus?.text = companionAdvice
+            if (companionAudioFinished || guidePanel != null) speak(companionAdvice)
             return
         }
         Thread {
@@ -321,9 +331,10 @@ class FocusAccessibilityService : AccessibilityService() {
                 conn.instanceFollowRedirects = false
                 connection = conn
                 val context = JSONObject().put("task", taskText).put("timetable", prefs.getString("schedule", "").orEmpty())
+                    .put("stats", companionStatsData())
                     .put("focus_active", getSharedPreferences("focus", MODE_PRIVATE).getBoolean("monitoring", false)).put("in_study_screen", false)
                 if (selfReport != null) context.put("self_report", selfReport)
-                val prompt = if (selfReport == null) "As my study companion, tell me the next action for my timetable and ask if I am following it. Do not claim you can observe my behavior. Keep it to two short sentences."
+                val prompt = if (selfReport == null) "As my study companion, use the supplied timetable and study stats to give one useful progress check and next action. Ask whether I am following the plan; do not claim you can observe behavior. Keep it to two short sentences."
                     else "Respond supportively to this self report and suggest one concrete next step for the task. Do not claim to observe behavior. Keep it to two short sentences."
                 val body = JSONObject().put("message", prompt).put("context", context)
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -335,17 +346,202 @@ class FocusAccessibilityService : AccessibilityService() {
             finally { connection?.disconnect() }
             val answer = reply ?: if (selfReport == null) "Your next task is: $taskText. Are you following your timetable?" else "$selfReport. Focus on the next small step for: $taskText."
             handler.post {
-                if (currentWho == "companion") {
+                if (currentWho == "companion" || guidePanel != null) {
                     companionAdvice = answer
                     companionReplyReady = true
                     companionAdviceView?.text = answer
-                    if (companionAudioFinished) speak(answer)
+                    guidePanelStatus?.text = answer
+                    if (companionAudioFinished || guidePanel != null) speak(answer)
                 }
             }
         }.apply { name = "StudyGuard-Companion-AI"; isDaemon = true; start() }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun updateGuideForForeground(pkg: String) {
+        val enabled = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
+        if (!enabled) { removeGuideViews(); return }
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
+        val excluded = pkg == packageName || youtube || pkg in ignored || focus.getBoolean("study_screen_active", false) ||
+            (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+        if (excluded) { removeGuideViews(); return }
+        if (System.currentTimeMillis() < getSharedPreferences("companion", MODE_PRIVATE).getLong("guide_hidden_until", 0L)) return
+        showGuideBubble()
+    }
+
+    private fun showGuideBubble() {
+        if (guideBubble != null || guidePanel != null || card != null) return
+        if (System.currentTimeMillis() < getSharedPreferences("companion", MODE_PRIVATE).getLong("guide_hidden_until", 0L)) return
+        val imageSize = dp(76)
+        val bubble = FrameLayout(this).apply {
+            background = rounded(0xFF21172C.toInt(), 100, 0xFFE5B7FF.toInt())
+            clipToOutline = true
+            elevation = dp(8).toFloat()
+            contentDescription = "Shinobu study guide. Tap to see your study stats and options."
+        }
+        val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; contentDescription = "Shinobu" }
+        try { assets.open("companion_shinobu_guide.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
+        portrait.clipToOutline = true
+        bubble.addView(portrait, FrameLayout.LayoutParams(imageSize, imageSize))
+        val lips = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFC45C85.toInt()) }
+            alpha = 0.4f
+        }
+        bubble.addView(lips, FrameLayout.LayoutParams(dp(5), dp(2), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(43); topMargin = dp(28) })
+        val params = WindowManager.LayoutParams(imageSize, imageSize, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.BOTTOM or Gravity.END; x = dp(16); y = dp(120) }
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        try {
+            manager.addView(bubble, params)
+            guideBubble = bubble
+            val touch = object : View.OnTouchListener {
+                var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var dragged = false
+                override fun onTouch(view: View, event: MotionEvent): Boolean {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; startX = params.x; startY = params.y; dragged = false; return true }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = event.rawX - downX; val dy = event.rawY - downY
+                            if (kotlin.math.abs(dx) > dp(7) || kotlin.math.abs(dy) > dp(7)) dragged = true
+                            if (dragged) {
+                                params.x = (startX - dx.toInt()).coerceAtLeast(0)
+                                params.y = (startY - dy.toInt()).coerceAtLeast(dp(12))
+                                try { manager.updateViewLayout(bubble, params) } catch (_: Exception) { }
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP -> { if (!dragged) showGuidePanel(); return true }
+                        MotionEvent.ACTION_CANCEL -> return true
+                    }
+                    return false
+                }
+            }
+            bubble.setOnTouchListener(touch)
+            val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+            if (companionPrefs.getBoolean("welcome_pending", false)) {
+                companionPrefs.edit().putBoolean("welcome_pending", false).apply()
+                playGuideWelcomeAudio(lips, params, bubble)
+            }
+        } catch (_: Exception) { guideBubble = null }
+    }
+
+    private fun playGuideWelcomeAudio(lips: View, params: WindowManager.LayoutParams, bubble: View) {
+        try {
+            val audio = java.io.File(cacheDir, "companion_call.mp3")
+            if (!audio.exists() || audio.length() < 1000) assets.open("companion_call.mp3").use { input -> audio.outputStream().use { output -> input.copyTo(output) } }
+            companionPlayer?.release()
+            companionPlayer = MediaPlayer().apply {
+                setAudioStreamType(AudioManager.STREAM_MUSIC); setVolume(0.75f, 0.75f); setDataSource(audio.absolutePath)
+                setOnCompletionListener { try { it.release() } catch (_: Exception) { }; if (companionPlayer === it) companionPlayer = null; guideLipTask?.let { task -> handler.removeCallbacks(task) }; guideLipTask = null; lips.alpha = 0.4f }
+                prepare(); start()
+            }
+            val pulse = object : Runnable {
+                var open = false
+                override fun run() {
+                    if (guideBubble !== bubble || companionPlayer?.isPlaying != true) { guideLipTask = null; return }
+                    open = !open
+                    lips.layoutParams = FrameLayout.LayoutParams(dp(5), dp(if (open) 4 else 2), Gravity.TOP or Gravity.LEFT).apply { leftMargin = dp(43); topMargin = dp(28) }
+                    lips.alpha = if (open) 0.95f else 0.4f
+                    guideLipTask = this; handler.postDelayed(this, 150L)
+                }
+            }
+            guideLipTask = pulse; handler.post(pulse)
+        } catch (_: Exception) { }
+    }
+
+    private fun showGuidePanel() {
+        if (guideBubble == null || guidePanel != null || card != null) return
+        removeGuideBubbleOnly()
+        val backdrop = FrameLayout(this)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(20), dp(18), dp(20), dp(16))
+            background = rounded(0xFF191722.toInt(), 26, 0xFFDDB2F2.toInt()); elevation = dp(16).toFloat()
+        }
+        panel.addView(TextView(this).apply { text = "Shinobu · your study guide"; setTextColor(Color.WHITE); textSize = 21f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8)) })
+        panel.addView(Button(this).apply { text = "Close · return to app"; isAllCaps = false; setOnClickListener { closeGuidePanel() } }, LinearLayout.LayoutParams(-1, dp(44)))
+        val stats = TextView(this).apply { text = companionStatsSummary(); setTextColor(0xFFE6DCEB.toInt()); textSize = 15f; gravity = Gravity.CENTER; setPadding(dp(4), dp(6), dp(4), dp(10)) }
+        guidePanelStatus = stats
+        panel.addView(stats, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(TextView(this).apply { text = "Next task: ${currentTimetableTask()}\nAre you following your timetable?"; setTextColor(0xFFF3E8F6.toInt()); textSize = 15f; gravity = Gravity.CENTER; setPadding(dp(4), dp(2), dp(4), dp(10)) })
+        val reports = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        reports.addView(Button(this).apply { text = "On track"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they are on track") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
+        reports.addView(Button(this).apply { text = "Need to catch up"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they need to catch up") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
+        panel.addView(reports, LinearLayout.LayoutParams(-1, dp(52)))
+        panel.addView(Button(this).apply { text = "Call me · play voice"; isAllCaps = false; setOnClickListener { guidePanel = null; guidePanelStatus = null; try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(backdrop) } catch (_: Exception) { }; showCompanionCall(currentTimetableTask(), true) } }, LinearLayout.LayoutParams(-1, dp(48)))
+        panel.addView(Button(this).apply { text = "Hide guide for 30 minutes"; isAllCaps = false; setOnClickListener { getSharedPreferences("companion", MODE_PRIVATE).edit().putLong("guide_hidden_until", System.currentTimeMillis() + 30 * 60_000L).apply(); removeGuideViews() } }, LinearLayout.LayoutParams(-1, dp(44)))
+        panel.addView(Button(this).apply { text = "Turn off companion"; isAllCaps = false; setOnClickListener { getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("enabled", false).apply(); removeGuideViews(); scheduleCompanionCheck() } }, LinearLayout.LayoutParams(-1, dp(44)))
+        backdrop.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(24); rightMargin = dp(24) })
+        backdrop.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_UP) { removeGuideViews(); true } else true }
+        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+        try { (getSystemService(WINDOW_SERVICE) as WindowManager).addView(backdrop, params); guidePanel = backdrop }
+        catch (_: Exception) { guidePanel = null; guidePanelStatus = null }
+    }
+
+    private fun companionStatsSummary(): String {
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+        val sessions = try { JSONObject(study.getString("daily_sessions", "{}")) } catch (_: Exception) { JSONObject() }
+        val active = study.getStringSet("active_study_days", emptySet()).orEmpty()
+        val streak = currentStudyStreak(active, today)
+        return "Today: ${minutes.optInt(today, 0)} study min · ${sessions.optInt(today, 0)} sessions\n${study.getInt("xp", 0)} XP · $streak study-day streak\nFinished sessions: ${study.getInt("finished_sessions", 0)}"
+    }
+
+    private fun currentStudyStreak(active: Set<String>, today: String): Int {
+        var streak = 0
+        val cursor = java.util.Calendar.getInstance()
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        if (!active.contains(today)) cursor.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        val freezes = mutableSetOf<String>()
+        while (streak < 3660) {
+            val day = dateFmt.format(cursor.time)
+            if (active.contains(day)) streak++ else {
+                if (active.none { it < day }) break
+                val monday = cursor.clone() as java.util.Calendar
+                val daysFromMonday = (monday.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
+                monday.add(java.util.Calendar.DAY_OF_YEAR, -daysFromMonday)
+                if (!freezes.add(dateFmt.format(monday.time))) break
+            }
+            cursor.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        }
+        return streak
+    }
+
+    private fun companionStatsData(): JSONObject {
+        val study = getSharedPreferences("study", MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+        val sessions = try { JSONObject(study.getString("daily_sessions", "{}")) } catch (_: Exception) { JSONObject() }
+        val active = study.getStringSet("active_study_days", emptySet()).orEmpty()
+        return JSONObject().put("today_minutes", minutes.optInt(today, 0)).put("today_sessions", sessions.optInt(today, 0))
+            .put("total_xp", study.getInt("xp", 0)).put("finished_sessions", study.getInt("finished_sessions", 0))
+            .put("study_day_streak", currentStudyStreak(active, today))
+    }
+
+    private fun removeGuideBubbleOnly() {
+        guideLipTask?.let { handler.removeCallbacks(it) }; guideLipTask = null
+        try { companionPlayer?.stop(); companionPlayer?.release() } catch (_: Exception) { }
+        companionPlayer = null
+        guideBubble?.let { try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } catch (_: Exception) { } }
+        guideBubble = null
+    }
+
+    private fun closeGuidePanel() {
+        guidePanel?.let { try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } catch (_: Exception) { } }
+        guidePanel = null; guidePanelStatus = null
+        val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+        if (foreground != null) updateGuideForForeground(foreground)
+    }
+
+    private fun removeGuideViews() {
+        removeGuideBubbleOnly()
+        guidePanel?.let { try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } catch (_: Exception) { } }
+        guidePanel = null; guidePanelStatus = null
+    }
 
     private fun showPendingLockReminder() {
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -397,6 +593,7 @@ class FocusAccessibilityService : AccessibilityService() {
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
         val now = System.currentTimeMillis()
+        updateGuideForForeground(pkg)
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && (pkg == launcherPackage || pkg == "com.android.systemui")) {
             pendingUserAppClickUntil = now + 12_000L
         }
@@ -464,6 +661,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun showOtherAppReminder() {
         if (card != null) return
+        removeGuideViews()
         lastReminder = "other_app"
         lastShownAt = System.currentTimeMillis()
         handler.post { showFullScreenReminderVideo("other_app_reminder.mp4", "", "") }
@@ -860,6 +1058,10 @@ class FocusAccessibilityService : AccessibilityService() {
                 try { (getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach { it.finishAndRemoveTask() } } catch (_: Exception) { }
             }
         }
+        if (dismissed == "companion") {
+            val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+            if (foreground != null) updateGuideForForeground(foreground)
+        }
     }
 
     private fun emergencyExit() {
@@ -895,6 +1097,7 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         closeTrackedApp()
         dismissCard()
+        removeGuideViews()
         handler.removeCallbacksAndMessages(null)
         if (receiverRegistered) try { unregisterReceiver(systemReceiver) } catch (_: Exception) { }
         speech?.stop()

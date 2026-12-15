@@ -159,6 +159,7 @@ class MainActivity : Activity() {
             runOnUiThread { web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null) }
         }
         @JavascriptInterface fun setSoundscape(name: String) = runOnUiThread { playSoundscape(name) }
+        @JavascriptInterface fun isCompanionEnabled(): Boolean = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
         @JavascriptInterface fun setCompanionSettings(enabled: Boolean, schedule: String, endpoint: String) {
             val safeSchedule = schedule.take(4000)
             val safeEndpoint = endpoint.trim().take(300)
@@ -166,8 +167,13 @@ class MainActivity : Activity() {
                 runOnUiThread { Toast.makeText(this@MainActivity, "The companion AI endpoint must use HTTPS.", Toast.LENGTH_LONG).show() }
                 return
             }
-            getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("enabled", enabled)
-                .putString("schedule", safeSchedule).putString("endpoint", safeEndpoint).apply()
+            val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+            val wasEnabled = companionPrefs.getBoolean("enabled", false)
+            val companionEdit = companionPrefs.edit().putBoolean("enabled", enabled)
+                .putString("schedule", safeSchedule).putString("endpoint", safeEndpoint)
+            if (enabled && !wasEnabled) companionEdit.putBoolean("welcome_pending", true).remove("guide_hidden_until")
+            if (!enabled) companionEdit.putBoolean("welcome_pending", false)
+            companionEdit.apply()
             sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_SETTINGS).setPackage(packageName))
             runOnUiThread {
                 Toast.makeText(this@MainActivity, if (enabled) "Shinobu timetable calls saved. Accessibility service must be enabled." else "Shinobu calls disabled.", Toast.LENGTH_LONG).show()

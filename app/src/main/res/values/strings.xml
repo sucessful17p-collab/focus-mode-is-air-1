@@ -1,3 +1,3 @@
 <resources>
-    <string name="accessibility_service_description">Shows opt-in study reminders over other apps. Checks active app and YouTube visible labels on this device only. Screen text is not saved or uploaded. WhatsApp is exempt.</string>
+    <string name="accessibility_service_description">Opt-in service for study reminders and a draggable companion guide over other apps, including while StudyGuard is closed. It shows local study totals and hides in StudyGuard PDF/video screens and YouTube. Screen labels are not stored or sent. If configured, your timetable and check-in are sent only to your chosen HTTPS AI endpoint. WhatsApp is exempt from focus blocking.</string>
 </resources>
