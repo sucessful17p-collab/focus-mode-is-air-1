@@ -210,7 +210,7 @@ class FocusAccessibilityService : AccessibilityService() {
             setTextColor(0xFFF5D9FF.toInt()); textSize = 13f; letterSpacing = 0.12f
             gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(-1, dp(42)))
-        val portraitFrame = FrameLayout(this).apply { gravity = Gravity.CENTER; background = rounded(0xFF251D31.toInt(), 200, 0xFFD5A7F3.toInt()) }
+        val portraitFrame = FrameLayout(this).apply { background = rounded(0xFF251D31.toInt(), 200, 0xFFD5A7F3.toInt()) }
         val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu study companion" }
         try { assets.open("companion_shinobu.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
         val screenHeightDp = (resources.displayMetrics.heightPixels / resources.displayMetrics.density).toInt()
