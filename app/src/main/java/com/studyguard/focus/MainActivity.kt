@@ -203,6 +203,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {
+                getSharedPreferences("study", MODE_PRIVATE).edit().putString("selected_study_video_id", videoId).apply()
                 try { startActivity(Intent(this@MainActivity, StudyVideoActivity::class.java).putExtra(StudyVideoActivity.EXTRA_VIDEO_ID, videoId)) }
                 catch (_: Exception) { Toast.makeText(this@MainActivity, "Could not open the selected study video", Toast.LENGTH_SHORT).show() }
             }
@@ -665,6 +666,7 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(this, PdfStudyActivity::class.java).apply {
                     setData(uri)
                     putExtra(PdfStudyActivity.EXTRA_NAME, name)
+                    putExtra(PdfStudyActivity.EXTRA_VIDEO_ID, getSharedPreferences("study", MODE_PRIVATE).getString("selected_study_video_id", null))
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }, 42)
             }

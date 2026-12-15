@@ -15,6 +15,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -27,6 +29,7 @@ class PdfStudyActivity : Activity() {
         const val EXTRA_MINUTES = "study_minutes"
         const val EXTRA_ACTIVE_INTERVALS = "pdf_active_intervals"
         const val EXTRA_URI = "pdf_uri"
+        const val EXTRA_VIDEO_ID = "pdf_study_video_id"
         private const val BG = 0xFF10131B.toInt()
         private const val PANEL = 0xFF191E29.toInt()
         private const val MINT = 0xFFB5F2D2.toInt()
@@ -51,11 +54,16 @@ class PdfStudyActivity : Activity() {
     private val activeIntervals = mutableListOf<Long>()
     private lateinit var quizButton: Button
     private lateinit var quizStatus: TextView
+    private var selectedVideoId: String? = null
+    private var videoPanel: LinearLayout? = null
+    private var videoWeb: WebView? = null
+    private var videoToggle: Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         uri = intent.data ?: run { finish(); return }
         pdfTitle = intent.getStringExtra(EXTRA_NAME) ?: "Study PDF"
+        selectedVideoId = intent.getStringExtra(EXTRA_VIDEO_ID)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,20}")) }
         resumedAt = System.currentTimeMillis()
         showLoading()
         try {
@@ -105,6 +113,10 @@ class PdfStudyActivity : Activity() {
         pages.addView(pageLabel, LinearLayout.LayoutParams(0, 46, 1f))
         pages.addView(next, LinearLayout.LayoutParams(0, 46, 1f))
         body.addView(pages)
+        videoToggle = button("Play selected study video with PDF audio") { togglePdfVideo() }
+        body.addView(videoToggle, LinearLayout.LayoutParams(-1, 48).apply { topMargin = dp(8); bottomMargin = dp(6) })
+        videoPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); visibility = ViewGroup.GONE }
+        body.addView(videoPanel, LinearLayout.LayoutParams(-1, dp(170)).apply { bottomMargin = dp(8) })
         val scroll = ScrollView(this).apply { setBackgroundColor(Color.WHITE); isFillViewport = true }
         pdfView = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.WHITE) }
         scroll.addView(pdfView, ViewGroup.LayoutParams(-1, -2))
@@ -120,6 +132,35 @@ class PdfStudyActivity : Activity() {
         body.addView(quizButton, LinearLayout.LayoutParams(-1, 52))
         setContentView(body)
         updatePageLabel()
+    }
+
+    private fun togglePdfVideo() {
+        val id = selectedVideoId
+        if (id == null) {
+            Toast.makeText(this, "Add and play a study video first, then reopen this PDF.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val panel = videoPanel ?: return
+        if (videoWeb != null) {
+            videoWeb?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
+            videoWeb = null
+            panel.removeAllViews()
+            panel.visibility = ViewGroup.GONE
+            videoToggle?.text = "Play selected study video with PDF audio"
+            return
+        }
+        val web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webViewClient = WebViewClient()
+        }
+        videoWeb = web
+        panel.addView(web, LinearLayout.LayoutParams(-1, -1))
+        panel.visibility = ViewGroup.VISIBLE
+        videoToggle?.text = "Stop study video audio"
+        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#000"><iframe style="width:100%;height:170px;border:0" src="https://www.youtube-nocookie.com/embed/$id?autoplay=1&controls=1&playsinline=1&rel=0" title="Selected study video" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></body></html>"""
+        web.loadDataWithBaseURL("https://www.youtube-nocookie.com/", html, "text/html", "UTF-8", null)
     }
 
     private fun renderPage(index: Int) {
@@ -190,6 +231,7 @@ class PdfStudyActivity : Activity() {
     }
 
     private fun beginQuiz() {
+        if (videoWeb != null) togglePdfVideo()
         if (questions.size < 3) {
             Toast.makeText(this, "I couldn't make a three-question quiz from this PDF's text. Scanned or image-only PDFs aren't supported yet.", Toast.LENGTH_LONG).show()
             return
@@ -279,6 +321,7 @@ class PdfStudyActivity : Activity() {
     }
     override fun onResume() { super.onResume(); if (resumedAt == 0L) resumedAt = System.currentTimeMillis() }
     override fun onDestroy() {
+        videoWeb?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; videoWeb = null
         try { renderer?.close() } catch (_: Exception) { }
         try { descriptor?.close() } catch (_: Exception) { }
         super.onDestroy()

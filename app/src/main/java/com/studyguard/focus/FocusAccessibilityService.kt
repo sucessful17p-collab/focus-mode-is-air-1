@@ -185,7 +185,8 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
         if (pkg in whatsapp || pkg == packageName) return
-        if (prefs.getBoolean("strict_blocking", false) && !youtube && pkg !in ignored) return
+        // Embedded lessons run inside StudyGuard. External video apps, including YouTube, are blocked in strict mode.
+        if (prefs.getBoolean("strict_blocking", false) && pkg !in ignored) return
         if (youtube) {
             val labels = visibleLabels(rootInActiveWindow).lowercase()
             val sourceId = try { event.source?.viewIdResourceName?.lowercase() ?: "" } catch (_: Exception) { "" }
@@ -207,12 +208,12 @@ class FocusAccessibilityService : AccessibilityService() {
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) return
         val strict = prefs.getBoolean("strict_blocking", false)
-        trackApp(pkg, now, strict && pkg !in ignored && pkg !in whatsapp && !youtube)
-        if (pkg in whatsapp || pkg == packageName || pkg in ignored || youtube || pkg == launcherPackage) {
+        trackApp(pkg, now, strict && pkg !in ignored && pkg !in whatsapp && pkg != packageName && pkg != launcherPackage)
+        if (pkg in whatsapp || pkg == packageName || pkg in ignored || pkg == launcherPackage || (youtube && !strict)) {
             if (pkg != launcherPackage) pendingUserAppClickUntil = 0L
             return
         }
-        if (now > pendingUserAppClickUntil) return
+        if (!strict && now > pendingUserAppClickUntil) return
         pendingUserAppClickUntil = 0L
         showOtherAppReminder()
     }
