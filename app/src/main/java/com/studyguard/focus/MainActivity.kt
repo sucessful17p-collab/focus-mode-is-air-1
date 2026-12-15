@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private var recordingCapsule = false
     private var recordingActive = false
     private var recordingTimeout: Runnable? = null
+    private var verificationActivityLaunched = false
     private val handler = Handler(Looper.getMainLooper())
     private val recordPermissionRequest = 73
     private val videoNoteRequest = 74
@@ -106,7 +107,7 @@ class MainActivity : Activity() {
     private fun completeEmergencyExit() {
         getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("monitoring", false)
             .putBoolean("strict_blocking", false).putBoolean("pending_lock_reminder", false)
-            .putBoolean("session_completion_pending", false).putLong("session_ends_at", 0L)
+            .putBoolean("session_completion_pending", false).putBoolean("verified_required", false).putLong("session_ends_at", 0L)
             .putLong("session_started_at", 0L).putLong("completed_session_end", 0L)
             .putLong("session_completed_start", 0L).apply()
         sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
@@ -123,6 +124,9 @@ class MainActivity : Activity() {
         val duration = prefs.getInt("session_minutes", 25)
         val remaining = ((prefs.getLong("session_ends_at", 0L) - System.currentTimeMillis()) / 1000L).coerceAtLeast(0)
         val active = prefs.getBoolean("monitoring", false) && isFocusServiceEnabled() && remaining > 0
+        if (!active && prefs.getBoolean("session_completion_pending", false) && prefs.getBoolean("verified_required", false) && !verificationActivityLaunched) {
+            launchPendingVerification(prefs)
+        }
         if (!active) {
             val wasActive = prefs.getBoolean("monitoring", false)
             val startedAt = prefs.getLong("session_started_at", 0L)
@@ -216,7 +220,8 @@ class MainActivity : Activity() {
                     val wasActive = prefs.getBoolean("monitoring", false)
                     val startedAt = prefs.getLong("session_started_at", 0L)
                     if (wasActive && startedAt > 0L) recordInterruptedSession(startedAt, System.currentTimeMillis(), "ended_early")
-                    prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L).apply()
+                    prefs.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
+                        .putBoolean("verified_required", false).remove("verified_source_uri").remove("verified_source_type").apply()
                     try { stopLockTask() } catch (_: Exception) { }
                     sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
                     Toast.makeText(this@MainActivity, "Study reminders paused", Toast.LENGTH_SHORT).show()
@@ -256,6 +261,45 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, 41)
             }
         }
+        @JavascriptInterface fun chooseVerifiedPdf(minutes: Int) {
+            runOnUiThread {
+                if (!isFocusServiceEnabled()) {
+                    Toast.makeText(this@MainActivity, "Enable StudyGuard focus reminders in Accessibility settings before starting a verified session.", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return@runOnUiThread
+                }
+                getSharedPreferences("focus", MODE_PRIVATE).edit().putInt("verified_focus_minutes", minutes.coerceIn(5, 180)).apply()
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/pdf" }
+                startActivityForResult(intent, 43)
+            }
+        }
+        @JavascriptInterface fun startVerifiedVideoSession(videoId: String, fromSeconds: Int, toSeconds: Int, minutes: Int) {
+            runOnUiThread {
+                if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}")) || fromSeconds < 0 || toSeconds <= fromSeconds) {
+                    Toast.makeText(this@MainActivity, "Choose a valid saved video and timestamp range.", Toast.LENGTH_SHORT).show(); return@runOnUiThread
+                }
+                if (!isFocusServiceEnabled()) {
+                    Toast.makeText(this@MainActivity, "Enable StudyGuard focus reminders in Accessibility settings before starting a verified session.", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return@runOnUiThread
+                }
+                val length = minutes.coerceIn(5, 180)
+                val startedAt = System.currentTimeMillis()
+                val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                focus.edit().putBoolean("monitoring", true).putBoolean("verified_required", true).putBoolean("session_completion_pending", false)
+                    .putLong("session_started_at", startedAt).putLong("session_ends_at", startedAt + length * 60_000L).putInt("session_minutes", length)
+                    .putString("verified_source_type", "video").putString("verified_video_id", videoId)
+                    .putInt("verified_video_from", fromSeconds).putInt("verified_video_to", toSeconds)
+                    .putFloat("verified_video_watched_seconds", 0f).putLong("verified_video_last_at", 0L).putFloat("verified_video_last_position", -1f)
+                    .putLong("session_completed_start", 0L).putLong("completed_session_end", 0L).apply()
+                val companion = getSharedPreferences("companion", MODE_PRIVATE)
+                if (companion.getBoolean("enabled", false) && companion.getBoolean("adaptive_nudges", true)) AdaptiveCompanion.recordStart(companion, startedAt)
+                sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                verificationActivityLaunched = true
+                try { startActivityForResult(Intent(this@MainActivity, StudyVideoActivity::class.java).putExtra(StudyVideoActivity.EXTRA_VIDEO_ID, videoId)
+                    .putExtra(StudyVideoActivity.EXTRA_VERIFIED, true).putExtra(StudyVideoActivity.EXTRA_FROM_SECONDS, fromSeconds)
+                    .putExtra(StudyVideoActivity.EXTRA_TO_SECONDS, toSeconds), 45) }
+                catch (_: Exception) { verificationActivityLaunched = false; focus.edit().putBoolean("monitoring", false).putBoolean("verified_required", false).apply(); Toast.makeText(this@MainActivity, "Could not open the selected lesson.", Toast.LENGTH_LONG).show() }
+            }
+        }
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {
@@ -284,7 +328,8 @@ class MainActivity : Activity() {
             if (row.optLong("end", 0L) >= cutoff) recent.put(row)
         }
         recent.put(JSONObject().put("start", startAt).put("end", endAt).put("plannedMinutes", plannedMinutes)
-            .put("elapsedSeconds", ((endAt - startAt) / 1000L).coerceAtLeast(0L)).put("completed", completed).put("outcome", outcome))
+            .put("elapsedSeconds", ((endAt - startAt) / 1000L).coerceAtLeast(0L)).put("completed", completed)
+            .put("verified", completed && outcome == "verified").put("outcome", outcome))
         study.edit().putString("session_history", recent.toString()).apply()
     }
 
@@ -508,21 +553,58 @@ class MainActivity : Activity() {
         } catch (_: Exception) { Toast.makeText(this, "Couldn't play the companion voice clip.", Toast.LENGTH_LONG).show() }
     }
 
-    private fun finalizeCompletedSession(): Boolean {
+    private fun launchPendingVerification(focus: android.content.SharedPreferences) {
+        val uri = focus.getString("verified_source_uri", null)
+        val name = focus.getString("verified_source_name", "Verified study session") ?: "Verified study session"
+        verificationActivityLaunched = true
+        try {
+            if (focus.getString("verified_source_type", "pdf") == "video") {
+                val videoId = focus.getString("verified_video_id", null) ?: run { verificationActivityLaunched = false; return }
+                startActivityForResult(Intent(this, StudyVideoActivity::class.java).putExtra(StudyVideoActivity.EXTRA_VIDEO_ID, videoId)
+                    .putExtra(StudyVideoActivity.EXTRA_VERIFIED, true)
+                    .putExtra(StudyVideoActivity.EXTRA_FROM_SECONDS, focus.getInt("verified_video_from", 0))
+                    .putExtra(StudyVideoActivity.EXTRA_TO_SECONDS, focus.getInt("verified_video_to", 300)), 45)
+            } else {
+                val pdfUri = uri?.let(Uri::parse) ?: run { verificationActivityLaunched = false; return }
+                startActivityForResult(Intent(this, PdfStudyActivity::class.java).apply {
+                    setData(pdfUri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(PdfStudyActivity.EXTRA_NAME, name); putExtra(PdfStudyActivity.EXTRA_VERIFIED_SETUP, true)
+                    putExtra(PdfStudyActivity.EXTRA_VERIFY_MINUTES, focus.getInt("session_minutes", 25))
+                }, 44)
+            }
+        } catch (_: Exception) { verificationActivityLaunched = false; Toast.makeText(this, "Open your selected study source to verify this session.", Toast.LENGTH_LONG).show() }
+    }
+
+    private fun recordUnverifiedPendingSession() {
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        if (focus.getBoolean("session_completion_pending", false) && focus.getBoolean("verified_required", false)) {
+            val started = focus.getLong("session_completed_start", 0L)
+            val ended = focus.getLong("completed_session_end", System.currentTimeMillis())
+            recordSessionHistory(started, ended, focus.getInt("completed_session_minutes", focus.getInt("session_minutes", 25)), false, "unverified")
+        }
+        focus.edit().putBoolean("monitoring", false).putBoolean("verified_required", false).putBoolean("session_completion_pending", false)
+            .putLong("session_started_at", 0L).putLong("session_ends_at", 0L).putLong("session_completed_start", 0L)
+            .putLong("completed_session_end", 0L).remove("verified_source_uri").remove("verified_source_type").apply()
+    }
+
+    private fun finalizeCompletedSession(requireVerified: Boolean = false): Boolean {
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
         val pending = focus.getBoolean("session_completion_pending", false)
         val endAt = if (pending) focus.getLong("completed_session_end", 0L) else focus.getLong("session_ends_at", 0L)
         val startAt = if (pending) focus.getLong("session_completed_start", 0L) else focus.getLong("session_started_at", 0L)
         val dueNow = focus.getBoolean("monitoring", false) && endAt > 0L && endAt <= System.currentTimeMillis()
         if (!pending && !dueNow) return false
+        val verifiedRequired = focus.getBoolean("verified_required", false)
+        if (verifiedRequired != requireVerified) return false
 
         val duration = if (pending) focus.getInt("completed_session_minutes", 25) else focus.getInt("session_minutes", 25)
         focus.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L)
             .putLong("session_started_at", 0L).putBoolean("session_completion_pending", false)
-            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).apply()
+            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).putBoolean("verified_required", false)
+            .remove("verified_source_uri").remove("verified_source_type").apply()
         val study = getSharedPreferences("study", MODE_PRIVATE)
         if (endAt <= study.getLong("last_awarded_session_end", 0L)) return false
-        recordSessionHistory(startAt, endAt, duration, true, "completed")
+        recordSessionHistory(startAt, endAt, duration, true, if (requireVerified) "verified" else "completed")
 
         val day = todayKey(endAt)
         val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet()
@@ -550,16 +632,8 @@ class MainActivity : Activity() {
 
     private fun awardQuizXp(studyMinutes: Int, pdfUri: Uri?, pdfIntervals: LongArray?) {
         val study = getSharedPreferences("study", MODE_PRIVATE)
-        val day = todayKey()
-        val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
-        val creditedMinutes = distinctPdfMinutes(studyMinutes, pdfIntervals, study)
-        minutes.put(day, minutes.optInt(day, 0) + creditedMinutes)
-        val identity = pdfContentId(pdfUri)
-        val rewarded = study.getStringSet("quiz_rewarded_pdf_ids", emptySet()).orEmpty().toMutableSet()
-        val firstPass = identity.isNotEmpty() && rewarded.add(identity)
-        study.edit().putInt("xp", study.getInt("xp", 0) + creditedMinutes + if (firstPass) 10 else 0)
-            .putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1)
-            .putString("daily_minutes", minutes.toString()).putStringSet("quiz_rewarded_pdf_ids", rewarded).apply()
+        // A standalone PDF quiz records completion, but only a verified timed session earns XP/minutes/streak credit.
+        study.edit().putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1).apply()
     }
 
     private fun pdfContentId(uri: Uri?): String {
@@ -733,6 +807,33 @@ class MainActivity : Activity() {
                 Toast.makeText(this, if (videoCapsule) "Time capsule saved and locked until 50 study hours." else "Your video note is ready for a future you.", Toast.LENGTH_LONG).show()
                 syncWebState()
             } catch (_: Exception) { Toast.makeText(this, "Couldn't save that video note.", Toast.LENGTH_SHORT).show() }
+        } else if (requestCode == 43 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "Study PDF"
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+            verificationActivityLaunched = true
+            startActivityForResult(Intent(this, PdfStudyActivity::class.java).apply {
+                setData(uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(PdfStudyActivity.EXTRA_NAME, name); putExtra(PdfStudyActivity.EXTRA_VERIFIED_SETUP, true)
+                putExtra(PdfStudyActivity.EXTRA_VERIFY_MINUTES, getSharedPreferences("focus", MODE_PRIVATE).getInt("verified_focus_minutes", 25))
+            }, 44)
+        } else if (requestCode == 44 || requestCode == 45) {
+            verificationActivityLaunched = false
+            if (resultCode == RESULT_OK && data?.getBooleanExtra(PdfStudyActivity.EXTRA_VERIFIED_SESSION, false) == true) {
+                val name = data.getStringExtra(PdfStudyActivity.EXTRA_NAME) ?: "Verified study session"
+                val minutes = data.getIntExtra(PdfStudyActivity.EXTRA_MINUTES, 0)
+                if (finalizeCompletedSession(requireVerified = true)) {
+                    val study = getSharedPreferences("study", MODE_PRIVATE)
+                    val completed = try { JSONArray(study.getString("completed_pdfs", "[]")) } catch (_: Exception) { JSONArray() }
+                    if (name != "Verified study session") completed.put(JSONObject().put("name", name).put("minutes", minutes).put("verified", true))
+                    study.edit().putString("completed_pdfs", completed.toString()).putInt("passed_quizzes", study.getInt("passed_quizzes", 0) + 1).apply()
+                    showSessionCelebration()
+                }
+                web.evaluateJavascript("window.loadStudyStats && window.loadStudyStats(${studyStatsJson()})", null)
+            } else if (resultCode == RESULT_OK && data?.getBooleanExtra(PdfStudyActivity.EXTRA_UNVERIFIED, false) == true) {
+                recordUnverifiedPendingSession()
+            }
+            syncWebState()
         } else if (requestCode == 41 && resultCode == RESULT_OK) {
             val uri: Uri? = data?.data
             if (uri != null) {

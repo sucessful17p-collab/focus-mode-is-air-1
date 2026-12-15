@@ -104,7 +104,8 @@ class FocusAccessibilityService : AccessibilityService() {
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
                         recordInterruptedFocus(prefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "screen_locked")
-                        val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
+                        val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putBoolean("verified_required", false)
+                            .putLong("session_ends_at", 0L).putLong("session_started_at", 0L).remove("verified_source_uri").remove("verified_source_type")
                         edit.commit()
                         scheduleSessionExpiry()
                     }
