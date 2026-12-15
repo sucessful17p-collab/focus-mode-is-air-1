@@ -172,17 +172,29 @@ class FocusAccessibilityService : AccessibilityService() {
                     foreground != "com.google.android.youtube.tv" && foreground !in ignored && foreground !in whatsapp
                 if (safeForeground && !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked && card == null) {
                     showGuideBubble()
-                    val now = Date()
-                    val time = SimpleDateFormat("HH:mm", Locale.US).format(now)
-                    val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
-                    val rows = prefs.getString("schedule", "").orEmpty().lineSequence().mapNotNull { line ->
-                        val parts = line.split('|', limit = 2)
-                        if (parts.size == 2 && parts[0].trim().matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) && parts[1].isNotBlank()) parts[0].trim() to parts[1].trim() else null
-                    }
-                    val due = rows.firstOrNull { it.first == time }
-                    if (due != null && prefs.getString("last_call_${due.first}", "") != day) {
-                        prefs.edit().putString("last_call_${due.first}", day).apply()
-                        showCompanionCall(due.second, false)
+                    val nowMs = System.currentTimeMillis()
+                    val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                    val adaptive = if (prefs.getBoolean("adaptive_nudges", true)) {
+                        if (focus.getBoolean("monitoring", false)) {
+                            AdaptiveCompanion.slipNudge(prefs, focus.getLong("session_started_at", 0L), nowMs)
+                        } else AdaptiveCompanion.startNudge(prefs, nowMs)
+                    } else null
+                    if (adaptive != null) {
+                        prefs.edit().putBoolean(adaptive.onceKey, true).apply()
+                        showAdaptiveNudge(adaptive.message)
+                    } else {
+                        val now = Date(nowMs)
+                        val time = SimpleDateFormat("HH:mm", Locale.US).format(now)
+                        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
+                        val rows = prefs.getString("schedule", "").orEmpty().lineSequence().mapNotNull { line ->
+                            val parts = line.split('|', limit = 2)
+                            if (parts.size == 2 && parts[0].trim().matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) && parts[1].isNotBlank()) parts[0].trim() to parts[1].trim() else null
+                        }
+                        val due = rows.firstOrNull { it.first == time }
+                        if (due != null && prefs.getString("last_call_${due.first}", "") != day) {
+                            prefs.edit().putString("last_call_${due.first}", day).apply()
+                            showCompanionCall(due.second, false)
+                        }
                     }
                 }
                 companionScheduleTask = this
@@ -191,6 +203,11 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         companionScheduleTask = task
         handler.post(task)
+    }
+
+    private fun showAdaptiveNudge(message: String) {
+        Toast.makeText(this, "Shinobu · $message", Toast.LENGTH_LONG).show()
+        speak(message)
     }
 
     private fun currentTimetableTask(): String {
@@ -750,6 +767,11 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun showOtherAppReminder() {
         if (card != null) return
+        val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+        val focusPrefs = getSharedPreferences("focus", MODE_PRIVATE)
+        if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
+            AdaptiveCompanion.recordSlip(companionPrefs, focusPrefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "app_switch")
+        }
         removeGuideViews()
         lastReminder = "other_app"
         lastShownAt = System.currentTimeMillis()
@@ -893,6 +915,13 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun maybeShow(who: String, now: Long) {
         if (card != null) return
         if (who == lastReminder && now - lastShownAt < cooldownMs) return
+        if (who == "kanao" || who == "shinobu") {
+            val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+            val focusPrefs = getSharedPreferences("focus", MODE_PRIVATE)
+            if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
+                AdaptiveCompanion.recordSlip(companionPrefs, focusPrefs.getLong("session_started_at", 0L), now, "video_distraction")
+            }
+        }
         lastReminder = who
         lastShownAt = now
         handler.post { showCard(who) }

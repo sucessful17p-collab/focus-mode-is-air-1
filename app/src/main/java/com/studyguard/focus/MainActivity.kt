@@ -164,6 +164,19 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun setSoundscape(name: String) = runOnUiThread { playSoundscape(name) }
         @JavascriptInterface fun isCompanionEnabled(): Boolean = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
+        @JavascriptInterface fun isAdaptiveCompanionEnabled(): Boolean = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("adaptive_nudges", true)
+        @JavascriptInterface fun getAdaptiveCompanionSummary(): String = AdaptiveCompanion.summary(getSharedPreferences("companion", MODE_PRIVATE))
+        @JavascriptInterface fun setAdaptiveCompanionEnabled(enabled: Boolean) {
+            getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("adaptive_nudges", enabled).apply()
+            sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_SETTINGS).setPackage(packageName))
+        }
+        @JavascriptInterface fun clearAdaptiveCompanionData() {
+            val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+            val edit = prefs.edit().remove("adaptive_start_samples").remove("adaptive_slip_samples")
+            prefs.all.keys.filter { it.startsWith("adaptive_") }.forEach { edit.remove(it) }
+            edit.apply()
+            runOnUiThread { web.evaluateJavascript("window.updateAdaptiveSummary && window.updateAdaptiveSummary(${JSONObject.quote(AdaptiveCompanion.summary(prefs))})", null) }
+        }
         @JavascriptInterface fun setCompanionSettings(enabled: Boolean, schedule: String, endpoint: String) {
             val safeSchedule = schedule.take(4000)
             val safeEndpoint = endpoint.trim().take(300)
@@ -218,6 +231,11 @@ class MainActivity : Activity() {
                 }
                 val sessionMinutes = minutes.coerceIn(5, 180)
                 val startedAt = System.currentTimeMillis()
+                val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+                if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
+                    AdaptiveCompanion.recordStart(companionPrefs, startedAt)
+                    web.evaluateJavascript("window.updateAdaptiveSummary && window.updateAdaptiveSummary(${JSONObject.quote(AdaptiveCompanion.summary(companionPrefs))})", null)
+                }
                 prefs.edit().putBoolean("monitoring", true)
                     .putInt("session_minutes", sessionMinutes)
                     .putLong("session_started_at", startedAt)
@@ -275,6 +293,10 @@ class MainActivity : Activity() {
         if (startAt <= study.getLong("last_recorded_interrupted_start", 0L)) return
         recordSessionHistory(startAt, endAt, getSharedPreferences("focus", MODE_PRIVATE).getInt("session_minutes", 25), false, outcome)
         study.edit().putLong("last_recorded_interrupted_start", startAt).apply()
+        val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+        if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
+            AdaptiveCompanion.recordSlip(companionPrefs, startAt, endAt, "early_end")
+        }
     }
 
     private fun totalStudyMinutes(): Int {
