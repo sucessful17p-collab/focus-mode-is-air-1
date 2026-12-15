@@ -127,8 +127,8 @@ class JeeDiagnosisActivity : Activity() {
         }
         if (picked.equals(key, true)) { status.text = "That is the correct option. Add your work to review the reasoning."; return }
         if (approach.text.toString().isBlank()) { status.text = "Explain your steps first (type them or use voice dictation) so the review can compare your approach."; return }
-        val selectedIndex = ('A'..'D').indexOf(picked.uppercase(Locale.ROOT))
-        val correctIndex = ('A'..'D').indexOf(key[0])
+        val selectedIndex = picked[0].uppercaseChar() - 'A'
+        val correctIndex = key[0] - 'A'
         val deterministic = decodeDroppedHalf(q, choices[selectedIndex], choices[correctIndex])
         if (deterministic != null) {
             recordSlip("dropped_1_2", true)
