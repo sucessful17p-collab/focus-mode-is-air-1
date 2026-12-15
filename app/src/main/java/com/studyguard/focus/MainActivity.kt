@@ -195,7 +195,7 @@ class MainActivity : Activity() {
             sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_CALL).setPackage(packageName)
                 .putExtra("task", ""))
         }
-        @JavascriptInterface fun playCompanionVoiceSample() = runOnUiThread { playCompanionVoiceSample() }
+        @JavascriptInterface fun playCompanionVoiceSample() { runOnUiThread { this@MainActivity.playCompanionVoiceSample() } }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
