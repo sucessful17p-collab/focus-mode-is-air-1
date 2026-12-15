@@ -529,11 +529,12 @@ class FocusAccessibilityService : AccessibilityService() {
                 } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_BACK) }
             }
         }
-        val buttonParams = FrameLayout.LayoutParams(-1, 64, Gravity.BOTTOM).apply {
-            leftMargin = 28; rightMargin = 28; bottomMargin = if (assetName == "other_app_reminder.mp4") 102 else 34
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14, 10, 14, 12)
+            background = rounded(0xDD10131B.toInt(), 22, 0x99FFFFFF.toInt())
         }
-        root.addView(backToStudy, buttonParams)
-
+        controls.addView(backToStudy, LinearLayout.LayoutParams(-1, 56).apply { bottomMargin = 8 })
         if (assetName == "other_app_reminder.mp4") {
             val emergencyPanel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE
@@ -554,19 +555,20 @@ class FocusAccessibilityService : AccessibilityService() {
             root.addView(emergencyPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = 28; rightMargin = 28 })
             val emergency = Button(this).apply {
                 text = "Emergency · Is my mobile hanged?"; isAllCaps = false
+                visibility = View.GONE
                 setOnClickListener { emergencyPanel.visibility = View.VISIBLE }
             }
-            root.addView(emergency, FrameLayout.LayoutParams(-1, 54, Gravity.BOTTOM).apply {
-                leftMargin = 28; rightMargin = 28; bottomMargin = 84
-            })
+            controls.addView(emergency, LinearLayout.LayoutParams(-1, 54).apply { bottomMargin = 8 })
+            emergency.postDelayed({ if (card === root) emergency.visibility = View.VISIBLE }, 35_000L)
         }
         val goOut = Button(this).apply {
             text = "Go out · stop focus"; isAllCaps = false
             setTextColor(Color.WHITE); setBackgroundColor(0xFF8B1D2C.toInt())
             setOnClickListener { emergencyExit() }
         }
-        root.addView(goOut, FrameLayout.LayoutParams(-1, 54, Gravity.BOTTOM).apply {
-            leftMargin = 28; rightMargin = 28; bottomMargin = 20
+        controls.addView(goOut, LinearLayout.LayoutParams(-1, 56))
+        root.addView(controls, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            leftMargin = 18; rightMargin = 18; bottomMargin = (resources.displayMetrics.density * 42).toInt()
         })
 
         val params = WindowManager.LayoutParams(

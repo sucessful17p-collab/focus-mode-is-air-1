@@ -247,12 +247,15 @@ class MainActivity : Activity() {
     private fun notePrefs() = getSharedPreferences("past_me", MODE_PRIVATE)
 
     private fun playSoundscape(name: String) {
-        val valid = setOf("off", "lofi", "deep", "white", "space", "binaural")
+        val valid = setOf("off", "lofi", "deep", "white", "space", "binaural") + (1..7).map { "phonk$it" }
         if (name !in valid) return
         stopSoundscape()
         if (name == "off") { Toast.makeText(this, "Focus sound is off", Toast.LENGTH_SHORT).show(); return }
         try {
             val rate = 44100
+            val phonkIndex = name.removePrefix("phonk").toIntOrNull()?.minus(1)
+            val bpm = 112 + (phonkIndex ?: 0) * 7
+            val beatFrames = (rate * 60.0 / bpm).toLong().coerceAtLeast(1L)
             val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
             val bufferFrames = (min / 4).coerceAtLeast(2048)
             val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -264,6 +267,7 @@ class MainActivity : Activity() {
                 val random = Random()
                 var frame = 0L; var low = 0.0
                 val notes = doubleArrayOf(130.81, 164.81, 196.00, 246.94)
+                val phonkBassNotes = doubleArrayOf(49.0, 55.0, 61.74, 46.25, 65.41, 51.91, 58.27)
                 while (soundActive.get()) {
                     for (i in 0 until bufferFrames) {
                         val t = (frame + i).toDouble() / rate
@@ -271,11 +275,32 @@ class MainActivity : Activity() {
                         low = low * 0.985 + noise * 0.015
                         val left: Double
                         val right: Double
-                        when (name) {
-                            "white" -> { left = noise * 0.12; right = left }
-                            "binaural" -> { left = kotlin.math.sin(2 * Math.PI * 200 * t) * 0.09; right = kotlin.math.sin(2 * Math.PI * 210 * t) * 0.09 }
-                            "space" -> { val pad = kotlin.math.sin(2 * Math.PI * 110 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 164.81 * t) * 0.025; left = pad + low * 0.02; right = pad - low * 0.02 }
-                            "deep" -> { val pad = kotlin.math.sin(2 * Math.PI * 98 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 146.83 * t) * 0.025; left = pad + low * 0.025; right = pad - low * 0.025 }
+                        val sampleFrame = frame + i
+                        when {
+                            phonkIndex != null -> {
+                                val p = phonkIndex ?: 0
+                                val beat = sampleFrame % beatFrames
+                                val step = ((sampleFrame / beatFrames) % 8).toInt()
+                                val kick = if (beat < rate / 7) kotlin.math.sin(2 * Math.PI * (86 - 48.0 * beat / (rate / 7)) * beat / rate) * 0.22 else 0.0
+                                val bassHz = phonkBassNotes[p]
+                                val bass = kotlin.math.sin(2 * Math.PI * bassHz * t) * (0.055 + low.coerceIn(-1.0, 1.0) * 0.012)
+                                val cowbellOn = step == 2 || step == 6 || (p % 2 == 1 && step == 7)
+                                val cowbell = if (cowbellOn) (kotlin.math.sin(2 * Math.PI * (620 + p * 31) * t) * 0.045 + kotlin.math.sin(2 * Math.PI * (930 + p * 23) * t) * 0.022) else 0.0
+                                // A short formant-style synth chop gives each beat a voice-like accent without recording or uploading audio.
+                                val chopWindow = (rate * 0.19).toLong()
+                                val chopPhase = (sampleFrame % (beatFrames * 4))
+                                val chop = if (chopPhase < chopWindow && (sampleFrame / (beatFrames * 4)) % 2L == 0L) {
+                                    val env = 1.0 - chopPhase.toDouble() / chopWindow
+                                    val f1 = 420.0 + p * 37; val f2 = 1180.0 + p * 53
+                                    (kotlin.math.sin(2 * Math.PI * f1 * t) * 0.024 + kotlin.math.sin(2 * Math.PI * f2 * t) * 0.012) * env
+                                } else 0.0
+                                left = kick + bass + cowbell + chop + low * 0.012
+                                right = kick + bass + cowbell + chop + low * 0.012
+                            }
+                            name == "white" -> { left = noise * 0.12; right = left }
+                            name == "binaural" -> { left = kotlin.math.sin(2 * Math.PI * 200 * t) * 0.09; right = kotlin.math.sin(2 * Math.PI * 210 * t) * 0.09 }
+                            name == "space" -> { val pad = kotlin.math.sin(2 * Math.PI * 110 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 164.81 * t) * 0.025; left = pad + low * 0.02; right = pad - low * 0.02 }
+                            name == "deep" -> { val pad = kotlin.math.sin(2 * Math.PI * 98 * t) * 0.045 + kotlin.math.sin(2 * Math.PI * 146.83 * t) * 0.025; left = pad + low * 0.025; right = pad - low * 0.025 }
                             else -> {
                                 val note = notes[((frame / (rate * 2)) % notes.size).toInt()]
                                 val beat = frame % (rate / 2)
