@@ -35,6 +35,8 @@ class ShinobuChatActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var status: TextView
     private lateinit var mouth: View
+    private lateinit var portrait: ImageView
+    private lateinit var avatar: FrameLayout
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var listening = false
@@ -73,18 +75,19 @@ class ShinobuChatActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, dp(46)))
 
-        val avatar = FrameLayout(this).apply {
+        avatar = FrameLayout(this).apply {
             background = rounded(0xFF251D31.toInt(), 22, 0xFFD5A7F3.toInt())
             clipToOutline = true
         }
-        val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu, your AI study companion" }
+        portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu, your study companion" }
         try { assets.open("companion_shinobu.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
         avatar.addView(portrait, FrameLayout.LayoutParams(-1, -1))
         mouth = View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFC45C85.toInt()) }
-            alpha = 0.2f
+            alpha = 0.12f
         }
-        avatar.addView(mouth, FrameLayout.LayoutParams(dp(12), dp(4), Gravity.CENTER).apply { leftMargin = dp(60); topMargin = dp(4) })
+        avatar.addView(mouth, FrameLayout.LayoutParams(dp(18), dp(5), Gravity.TOP or Gravity.LEFT))
+        avatar.post { positionMouth() }
         root.addView(avatar, LinearLayout.LayoutParams(-1, 0, 4f).apply { bottomMargin = dp(12) })
 
         val scroll = ScrollView(this).apply { isFillViewport = true; background = rounded(0xCC17141E.toInt(), 18, 0x665C4967) }
@@ -92,7 +95,7 @@ class ShinobuChatActivity : Activity() {
         scroll.addView(transcript)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 3f).apply { bottomMargin = dp(8) })
 
-        status = TextView(this).apply { text = "Voice starts only when you tap Talk. Android speech recognition converts it to text; that text is sent to your configured HTTPS backend."; setTextColor(0xFFD8C9DF.toInt()); textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(4), dp(4), dp(4), dp(6)) }
+        status = TextView(this).apply { text = "Tap Talk to dictate. Timetable and progress help work offline; open-ended answers use your configured HTTPS backend."; setTextColor(0xFFD8C9DF.toInt()); textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(4), dp(4), dp(4), dp(6)) }
         root.addView(status, LinearLayout.LayoutParams(-1, -2))
         input = EditText(this).apply {
             hint = "Ask Shinobu a question"; setTextColor(Color.WHITE); setHintTextColor(0xFFB8A9BE.toInt())
@@ -109,6 +112,36 @@ class ShinobuChatActivity : Activity() {
             setOnClickListener { tts?.stop(); finish() }
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(6) })
         setContentView(root)
+        // Gentle breathing motion keeps the portrait alive without covering study controls.
+        avatar.animate().translationY(dp(3).toFloat()).setDuration(1100).withEndAction {
+            if (!isFinishing) avatar.animate().translationY(0f).setDuration(1100).withEndAction {
+                if (!isFinishing) startIdleMotion()
+            }.start()
+        }.start()
+    }
+
+    private fun startIdleMotion() {
+        if (isFinishing) return
+        avatar.animate().translationY(dp(3).toFloat()).setDuration(1100).withEndAction {
+            if (!isFinishing) avatar.animate().translationY(0f).setDuration(1100).withEndAction { startIdleMotion() }.start()
+        }.start()
+    }
+
+    /** Position the talking mouth over the portrait's lips after FIT_CENTER has laid out the image. */
+    private fun positionMouth() {
+        val drawable = portrait.drawable ?: return
+        if (avatar.width <= 0 || avatar.height <= 0 || drawable.intrinsicWidth <= 0 || drawable.intrinsicHeight <= 0) return
+        val fit = minOf(avatar.width.toFloat() / drawable.intrinsicWidth, avatar.height.toFloat() / drawable.intrinsicHeight)
+        val left = (avatar.width - drawable.intrinsicWidth * fit) / 2f
+        val top = (avatar.height - drawable.intrinsicHeight * fit) / 2f
+        val mouthWidth = (30f * fit).toInt().coerceAtLeast(dp(12))
+        val mouthHeight = (11f * fit).toInt().coerceAtLeast(dp(4))
+        val params = mouth.layoutParams as FrameLayout.LayoutParams
+        params.width = mouthWidth; params.height = mouthHeight
+        mouth.layoutParams = params
+        // Lips in the supplied 600x667 portrait are centered near (370, 237).
+        mouth.x = left + 370f * fit - mouthWidth / 2f
+        mouth.y = top + 237f * fit - mouthHeight / 2f
     }
 
     private fun startVoiceInput() {
@@ -164,10 +197,16 @@ class ShinobuChatActivity : Activity() {
         statusText = "Could not reach your AI backend. Check the HTTPS URL and connection, then try again."
         Thread {
             var answer: String? = null
+            var offlineAnswer = false
             var connection: HttpURLConnection? = null
             try {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
                 val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
+                if (endpoint.isBlank()) {
+                    answer = localCompanionReply(question)
+                    offlineAnswer = answer != null
+                    if (answer == null) throw IllegalStateException("Offline Shinobu can answer timetable and progress questions. Configure an AI backend for open-ended study questions.")
+                } else {
                 if (!endpoint.startsWith("https://", true)) throw IllegalStateException("Save your HTTPS AI backend URL in Shinobu settings first.")
                 val focus = getSharedPreferences("focus", MODE_PRIVATE)
                 val context = JSONObject().put("task", currentTask(prefs.getString("schedule", "").orEmpty()))
@@ -188,13 +227,14 @@ class ShinobuChatActivity : Activity() {
                 if (conn.responseCode in 200..299) {
                     answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(1600).ifBlank { null }
                 } else throw IllegalStateException("AI backend returned HTTP ${conn.responseCode}.")
+                }
             } catch (e: Exception) { statusText = e.message ?: "Could not reach your AI backend." }
             finally { connection?.disconnect() }
             runOnUiThread {
                 val reply = answer
                 if (reply != null) {
                     addMessage("Shinobu", reply)
-                    status.text = "Answered by your configured backend · voice is spoken on this phone."
+                    status.text = if (offlineAnswer) "Offline study guide · no message was sent over the network." else "Answered by your configured backend · voice is spoken on this phone."
                     speak(reply)
                 } else status.text = statusText
             }
@@ -203,6 +243,34 @@ class ShinobuChatActivity : Activity() {
 
     @Volatile private var statusText = "Could not reach your AI backend. Check the HTTPS URL and connection, then try again."
 
+    /** Small, honest offline help for app-owned study data; this is not a language model. */
+    private fun localCompanionReply(question: String): String? {
+        val q = question.lowercase(Locale.ROOT)
+        val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+        val schedule = prefs.getString("schedule", "").orEmpty()
+        val task = currentTask(schedule)
+        if (q.matches(Regex(".*\\b(hi|hello|hey)\\b.*")))
+            return "Hi! I’m here to help you stay with your plan. Your next task is: $task."
+        if (listOf("progress", "stats", "minutes", "streak", "xp", "how much").any { q.contains(it) }) {
+            val study = getSharedPreferences("study", MODE_PRIVATE)
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val minutes = try { JSONObject(study.getString("daily_minutes", "{}")) } catch (_: Exception) { JSONObject() }
+            val sessions = try { JSONObject(study.getString("daily_sessions", "{}")) } catch (_: Exception) { JSONObject() }
+            return "Today you have ${minutes.optInt(date, 0)} study minutes and ${sessions.optInt(date, 0)} sessions. You have ${study.getInt("xp", 0)} XP and ${study.getInt("finished_sessions", 0)} finished sessions. Your next task is: $task."
+        }
+        if (listOf("timetable", "next task", "what should", "what do i", "schedule", "plan").any { q.contains(it) }) {
+            val upcoming = schedule.lineSequence().mapNotNull { line ->
+                val parts = line.split('|', limit = 2)
+                if (parts.size == 2 && parts[0].trim().matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) && parts[1].isNotBlank()) "${parts[0].trim()} · ${parts[1].trim()}" else null
+            }.take(5).joinToString("\n")
+            return if (upcoming.isBlank()) "Your timetable is empty. Add tasks in Shinobu study guide settings. For now, choose one subject and work on it for 10 minutes."
+                else "Your next task is: $task. Here is the timetable you saved:\n$upcoming"
+        }
+        if (listOf("start", "stuck", "distract", "motivat", "catch up", "focus").any { q.contains(it) })
+            return "Make the start small: open $task and work on one problem or one page for five minutes. After that, decide on the next step."
+        return null
+    }
+
     private fun speak(text: String) {
         if (ttsReady) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
@@ -210,15 +278,20 @@ class ShinobuChatActivity : Activity() {
     }
 
     private fun animateLips() {
+        positionMouth()
+        avatar.animate().cancel()
+        avatar.scaleX = 1f; avatar.scaleY = 1f
         lipTask?.let { lipHandler.removeCallbacks(it) }
         val pulse = object : Runnable {
             var open = false
             override fun run() {
                 if (isFinishing || tts?.isSpeaking != true) { stopLips(); return }
                 open = !open
-                mouth.scaleY = if (open) 2.0f else 0.6f
-                mouth.alpha = if (open) 0.95f else 0.35f
-                lipHandler.postDelayed(this, if (open) 120L else 170L)
+                mouth.scaleY = if (open) 1.65f else 0.62f
+                mouth.scaleX = if (open) 1.12f else 0.92f
+                mouth.alpha = if (open) 0.9f else 0.28f
+                avatar.scaleY = if (open) 1.004f else 0.998f
+                lipHandler.postDelayed(this, if (open) 105L else 145L)
             }
         }
         lipTask = pulse
@@ -228,7 +301,7 @@ class ShinobuChatActivity : Activity() {
     private fun stopLips() {
         lipTask?.let { lipHandler.removeCallbacks(it) }
         lipTask = null
-        if (::mouth.isInitialized) { mouth.scaleY = 0.5f; mouth.alpha = 0.2f }
+        if (::mouth.isInitialized) { mouth.scaleY = 0.5f; mouth.scaleX = 1f; mouth.alpha = 0.12f; avatar.scaleY = 1f }
     }
 
     private fun addMessage(who: String, text: String) {
