@@ -234,7 +234,7 @@ class ShinobuChatActivity : Activity() {
                 val reply = answer
                 if (reply != null) {
                     addMessage("Shinobu", reply)
-                    status.text = if (offlineAnswer) "Offline study guide · no message was sent over the network." else "Answered by your configured backend · voice is spoken on this phone."
+                    status.text = if (offlineAnswer) "Offline study guide · no AI backend request was made." else "Answered by your configured backend · voice is spoken on this phone."
                     speak(reply)
                 } else status.text = statusText
             }
