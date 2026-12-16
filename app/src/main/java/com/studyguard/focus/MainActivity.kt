@@ -244,6 +244,7 @@ class MainActivity : Activity() {
                 .putExtra("task", ""))
         }
         @JavascriptInterface fun playCompanionVoiceSample() { runOnUiThread { this@MainActivity.playCompanionVoiceSample() } }
+        @JavascriptInterface fun openShinobuChat() { runOnUiThread { startActivity(Intent(this@MainActivity, ShinobuChatActivity::class.java)) } }
         @JavascriptInterface fun setMonitoring(enabled: Boolean, minutes: Int) {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)

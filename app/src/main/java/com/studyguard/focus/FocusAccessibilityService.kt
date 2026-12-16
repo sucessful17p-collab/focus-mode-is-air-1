@@ -579,6 +579,14 @@ class FocusAccessibilityService : AccessibilityService() {
         guidePanelStatus = stats
         panel.addView(stats, LinearLayout.LayoutParams(-1, -2))
         panel.addView(TextView(this).apply { text = "Next task: ${currentTimetableTask()}\nAre you following your timetable?"; setTextColor(0xFFF3E8F6.toInt()); textSize = 15f; gravity = Gravity.CENTER; setPadding(dp(4), dp(2), dp(4), dp(10)) })
+        panel.addView(Button(this).apply {
+            text = "Chat with Shinobu · ask by text or voice"; isAllCaps = false
+            setOnClickListener {
+                removeGuideViews()
+                try { startActivity(Intent(this@FocusAccessibilityService, ShinobuChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (_: Exception) { Toast.makeText(this@FocusAccessibilityService, "Could not open Shinobu chat.", Toast.LENGTH_SHORT).show() }
+            }
+        }, LinearLayout.LayoutParams(-1, dp(48)))
         val reports = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         reports.addView(Button(this).apply { text = "On track"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they are on track") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
         reports.addView(Button(this).apply { text = "Need to catch up"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they need to catch up") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })

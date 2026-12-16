@@ -11,6 +11,7 @@
         <activity android:name=".PdfStudyActivity" android:exported="false" />
         <activity android:name=".StudyVideoActivity" android:exported="false" />
         <activity android:name=".JeeDiagnosisActivity" android:exported="false" />
+        <activity android:name=".ShinobuChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service
             android:name=".FocusAccessibilityService"
             android:label="StudyGuard focus reminders"
