@@ -202,39 +202,57 @@ class ShinobuChatActivity : Activity() {
             try {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
                 val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
-                if (endpoint.isBlank()) {
+                val useOllama = prefs.getBoolean("ollama_enabled", false)
+                if (useOllama) {
+                    val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                    val context = JSONObject().put("task", currentTask(prefs.getString("schedule", "").orEmpty()))
+                        .put("timetable", prefs.getString("schedule", "").orEmpty())
+                        .put("stats", companionStats())
+                        .put("focus_active", focus.getBoolean("monitoring", false))
+                        .put("in_study_screen", focus.getBoolean("study_screen_active", false))
+                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words. Supplied app context: $context"
+                    answer = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), systemPrompt, question)
+                } else if (endpoint.isBlank()) {
                     answer = localCompanionReply(question)
                     offlineAnswer = answer != null
                     if (answer == null) throw IllegalStateException("Offline Shinobu can answer timetable and progress questions. Configure an AI backend for open-ended study questions.")
                 } else {
-                if (!endpoint.startsWith("https://", true)) throw IllegalStateException("Save your HTTPS AI backend URL in Shinobu settings first.")
-                val focus = getSharedPreferences("focus", MODE_PRIVATE)
-                val context = JSONObject().put("task", currentTask(prefs.getString("schedule", "").orEmpty()))
-                    .put("timetable", prefs.getString("schedule", "").orEmpty())
-                    .put("stats", companionStats())
-                    .put("focus_active", focus.getBoolean("monitoring", false))
-                    .put("in_study_screen", focus.getBoolean("study_screen_active", false))
-                    .put("self_report", "User explicitly asked Shinobu: ${question.take(800)}")
-                val body = JSONObject().put("message", "You are Shinobu, a warm, concise study companion. Answer the user's question directly and accurately. For study questions, explain the key reasoning clearly. Use timetable and stats only as supplied; never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words.")
-                    .put("context", context)
-                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; connectTimeout = 12_000; readTimeout = 20_000; doOutput = true
-                    instanceFollowRedirects = false
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (!endpoint.startsWith("https://", true)) throw IllegalStateException("Save your HTTPS AI backend URL in Shinobu settings first.")
+                    val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                    val context = JSONObject().put("task", currentTask(prefs.getString("schedule", "").orEmpty()))
+                        .put("timetable", prefs.getString("schedule", "").orEmpty())
+                        .put("stats", companionStats())
+                        .put("focus_active", focus.getBoolean("monitoring", false))
+                        .put("in_study_screen", focus.getBoolean("study_screen_active", false))
+                        .put("self_report", "User explicitly asked Shinobu: ${question.take(800)}")
+                    val body = JSONObject().put("message", "You are Shinobu, a warm, concise study companion. Answer the user's question directly and accurately. For study questions, explain the key reasoning clearly. Use timetable and stats only as supplied; never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words.")
+                        .put("context", context)
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"; connectTimeout = 12_000; readTimeout = 20_000; doOutput = true
+                        instanceFollowRedirects = false
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    connection = conn
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(1600).ifBlank { null }
+                    } else throw IllegalStateException("AI backend returned HTTP ${conn.responseCode}.")
                 }
-                connection = conn
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode in 200..299) {
-                    answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(1600).ifBlank { null }
-                } else throw IllegalStateException("AI backend returned HTTP ${conn.responseCode}.")
-                }
-            } catch (e: Exception) { statusText = e.message ?: "Could not reach your AI backend." }
+            } catch (e: Exception) {
+                statusText = if (getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false))
+                    "Could not reach Ollama. Check that your laptop and phone share Wi-Fi, Ollama is running, and the laptop firewall allows private-network access on port 11434. (${e.message ?: "connection failed"})"
+                else e.message ?: "Could not reach your AI backend."
+            }
             finally { connection?.disconnect() }
             runOnUiThread {
                 val reply = answer
                 if (reply != null) {
                     addMessage("Shinobu", reply)
-                    status.text = if (offlineAnswer) "Offline study guide · no AI backend request was made." else "Answered by your configured backend · voice is spoken on this phone."
+                    status.text = when {
+                        offlineAnswer -> "Offline study guide · no AI backend request was made."
+                        getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false) -> "Answered by Ollama on your laptop · voice is spoken on this phone."
+                        else -> "Answered by your configured backend · voice is spoken on this phone."
+                    }
                     speak(reply)
                 } else status.text = statusText
             }

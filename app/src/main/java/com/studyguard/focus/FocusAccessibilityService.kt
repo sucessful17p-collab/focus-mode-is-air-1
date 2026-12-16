@@ -377,7 +377,8 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun requestCompanionAdvice(taskText: String, selfReport: String? = null) {
         val prefs = getSharedPreferences("companion", MODE_PRIVATE)
         val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
-        if (endpoint.isBlank()) {
+        val useOllama = prefs.getBoolean("ollama_enabled", false)
+        if (endpoint.isBlank() && !useOllama) {
             companionAdvice = if (selfReport == null) "Your next task is: $taskText. Are you following your timetable?" else "$selfReport. Focus on the next small step for: $taskText."
             companionReplyReady = true
             companionAdviceView?.text = companionAdvice
@@ -389,22 +390,28 @@ class FocusAccessibilityService : AccessibilityService() {
             var reply: String? = null
             var connection: HttpURLConnection? = null
             try {
-                val url = URL(endpoint)
-                if (url.protocol != "https") throw IllegalArgumentException("HTTPS required")
-                val conn = (url.openConnection() as HttpURLConnection).apply { requestMethod = "POST"; connectTimeout = 7000; readTimeout = 7000; doOutput = true; setRequestProperty("Content-Type", "application/json; charset=utf-8") }
-                conn.instanceFollowRedirects = false
-                connection = conn
                 val context = JSONObject().put("task", taskText).put("timetable", prefs.getString("schedule", "").orEmpty())
                     .put("stats", companionStatsData())
                     .put("focus_active", getSharedPreferences("focus", MODE_PRIVATE).getBoolean("monitoring", false)).put("in_study_screen", false)
                 if (selfReport != null) context.put("self_report", selfReport)
                 val prompt = if (selfReport == null) "As my study companion, use the supplied timetable and study stats to give one useful progress check and next action. Ask whether I am following the plan; do not claim you can observe behavior. Keep it to two short sentences."
                     else "Respond supportively to this self report and suggest one concrete next step for the task. Do not claim to observe behavior. Keep it to two short sentences."
-                val body = JSONObject().put("message", prompt).put("context", context)
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode in 200..299) {
-                    val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    reply = json.optString("reply").take(300).ifBlank { null }
+                if (useOllama) {
+                    val system = "You are Shinobu, a concise study guide. $prompt Use only this app data and never claim to observe the student: $context"
+                    reply = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), system,
+                        selfReport ?: "Check in with me about my current study task: $taskText").take(300)
+                } else {
+                    val url = URL(endpoint)
+                    if (url.protocol != "https") throw IllegalArgumentException("HTTPS required")
+                    val conn = (url.openConnection() as HttpURLConnection).apply { requestMethod = "POST"; connectTimeout = 7000; readTimeout = 7000; doOutput = true; setRequestProperty("Content-Type", "application/json; charset=utf-8") }
+                    conn.instanceFollowRedirects = false
+                    connection = conn
+                    val body = JSONObject().put("message", prompt).put("context", context)
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                        reply = json.optString("reply").take(300).ifBlank { null }
+                    }
                 }
             } catch (_: Exception) { }
             finally { connection?.disconnect() }

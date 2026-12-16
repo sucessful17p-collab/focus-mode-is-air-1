@@ -79,6 +79,7 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit() else {
@@ -230,6 +231,25 @@ class MainActivity : Activity() {
             runOnUiThread {
                 Toast.makeText(this@MainActivity, if (enabled) "Shinobu timetable calls saved. Accessibility service must be enabled." else "Shinobu calls disabled.", Toast.LENGTH_LONG).show()
                 if (enabled && !isFocusServiceEnabled()) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        @JavascriptInterface fun getOllamaSettings(): String {
+            val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+            return JSONObject().put("enabled", prefs.getBoolean("ollama_enabled", false))
+                .put("base_url", prefs.getString("ollama_base_url", "").orEmpty())
+                .put("model", prefs.getString("ollama_model", "").orEmpty()).toString()
+        }
+        @JavascriptInterface fun saveOllamaSettings(enabled: Boolean, baseUrl: String, model: String): Boolean {
+            try {
+                val safeUrl = if (enabled) OllamaLocal.normalizeBaseUrl(baseUrl) else ""
+                val safeModel = if (enabled) OllamaLocal.normalizeModel(model) else model.trim().take(100)
+                getSharedPreferences("companion", MODE_PRIVATE).edit()
+                    .putBoolean("ollama_enabled", enabled).putString("ollama_base_url", safeUrl)
+                    .putString("ollama_model", safeModel).apply()
+                return true
+            } catch (e: IllegalArgumentException) {
+                runOnUiThread { Toast.makeText(this@MainActivity, e.message ?: "Check Ollama settings.", Toast.LENGTH_LONG).show() }
+                return false
             }
         }
         @JavascriptInterface fun callCompanion() {
