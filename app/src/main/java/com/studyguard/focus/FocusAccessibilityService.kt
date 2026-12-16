@@ -568,7 +568,6 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun showGuidePanel() {
         if (guideBubble == null || guidePanel != null || card != null) return
         removeGuideBubbleOnly()
-        val backdrop = FrameLayout(this)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(20), dp(18), dp(20), dp(16))
             background = rounded(0xFF191722.toInt(), 26, 0xFFDDB2F2.toInt()); elevation = dp(16).toFloat()
@@ -582,7 +581,8 @@ class FocusAccessibilityService : AccessibilityService() {
         panel.addView(Button(this).apply {
             text = "Chat with Shinobu · ask by text or voice"; isAllCaps = false
             setOnClickListener {
-                removeGuideViews()
+                guidePanel = null; guidePanelStatus = null
+                try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(panel) } catch (_: Exception) { }
                 try { startActivity(Intent(this@FocusAccessibilityService, ShinobuChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 catch (_: Exception) { Toast.makeText(this@FocusAccessibilityService, "Could not open Shinobu chat.", Toast.LENGTH_SHORT).show() }
             }
@@ -591,15 +591,14 @@ class FocusAccessibilityService : AccessibilityService() {
         reports.addView(Button(this).apply { text = "On track"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they are on track") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
         reports.addView(Button(this).apply { text = "Need to catch up"; isAllCaps = false; setOnClickListener { requestCompanionAdvice(currentTimetableTask(), "The student says they need to catch up") } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
         panel.addView(reports, LinearLayout.LayoutParams(-1, dp(52)))
-        panel.addView(Button(this).apply { text = "Call me · play voice"; isAllCaps = false; setOnClickListener { guidePanel = null; guidePanelStatus = null; try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(backdrop) } catch (_: Exception) { }; showCompanionCall(currentTimetableTask(), true) } }, LinearLayout.LayoutParams(-1, dp(48)))
+        panel.addView(Button(this).apply { text = "Call me · play voice"; isAllCaps = false; setOnClickListener { guidePanel = null; guidePanelStatus = null; try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(panel) } catch (_: Exception) { }; showCompanionCall(currentTimetableTask(), true) } }, LinearLayout.LayoutParams(-1, dp(48)))
         panel.addView(Button(this).apply { text = "Hide guide for 30 minutes"; isAllCaps = false; setOnClickListener { getSharedPreferences("companion", MODE_PRIVATE).edit().putLong("guide_hidden_until", System.currentTimeMillis() + 30 * 60_000L).apply(); removeGuideViews() } }, LinearLayout.LayoutParams(-1, dp(44)))
         panel.addView(Button(this).apply { text = "Turn off companion"; isAllCaps = false; setOnClickListener { getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("enabled", false).apply(); removeGuideViews(); scheduleCompanionCheck() } }, LinearLayout.LayoutParams(-1, dp(44)))
-        backdrop.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(24); rightMargin = dp(24) })
-        backdrop.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_UP) { removeGuideViews(); true } else true }
-        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+        val panelWidth = (resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(280))
+        val params = WindowManager.LayoutParams(panelWidth, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
-        try { (getSystemService(WINDOW_SERVICE) as WindowManager).addView(backdrop, params); guidePanel = backdrop }
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
+        try { (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params); guidePanel = panel }
         catch (_: Exception) { guidePanel = null; guidePanelStatus = null }
     }
 
