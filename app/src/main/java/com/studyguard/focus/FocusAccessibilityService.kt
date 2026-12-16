@@ -176,12 +176,18 @@ class FocusAccessibilityService : AccessibilityService() {
                     showGuideBubble()
                     val nowMs = System.currentTimeMillis()
                     val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                    val attentionPrefs = getSharedPreferences("attention", MODE_PRIVATE)
+                    val personalAttention = if (focus.getBoolean("monitoring", false))
+                        AttentionCoach.nudge(attentionPrefs, focus.getLong("session_started_at", 0L), nowMs) else null
                     val adaptive = if (prefs.getBoolean("adaptive_nudges", true)) {
                         if (focus.getBoolean("monitoring", false)) {
                             AdaptiveCompanion.slipNudge(prefs, focus.getLong("session_started_at", 0L), nowMs)
                         } else AdaptiveCompanion.startNudge(prefs, nowMs)
                     } else null
-                    if (adaptive != null) {
+                    if (personalAttention != null) {
+                        attentionPrefs.edit().putBoolean(personalAttention.key, true).apply()
+                        showAdaptiveNudge(personalAttention.message)
+                    } else if (adaptive != null) {
                         prefs.edit().putBoolean(adaptive.onceKey, true).apply()
                         showAdaptiveNudge(adaptive.message)
                     } else {
@@ -774,6 +780,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
             AdaptiveCompanion.recordSlip(companionPrefs, focusPrefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "app_switch")
         }
+        AttentionCoach.interruption(getSharedPreferences("attention", MODE_PRIVATE), focusPrefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "app_switch")
         removeGuideViews()
         lastReminder = "other_app"
         lastShownAt = System.currentTimeMillis()
@@ -923,6 +930,7 @@ class FocusAccessibilityService : AccessibilityService() {
             if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
                 AdaptiveCompanion.recordSlip(companionPrefs, focusPrefs.getLong("session_started_at", 0L), now, "video_distraction")
             }
+            AttentionCoach.interruption(getSharedPreferences("attention", MODE_PRIVATE), focusPrefs.getLong("session_started_at", 0L), now, "video_distraction")
         }
         lastReminder = who
         lastShownAt = now

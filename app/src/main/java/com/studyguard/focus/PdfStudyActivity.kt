@@ -251,6 +251,7 @@ class PdfStudyActivity : Activity() {
         if (startPage > endPage) { Toast.makeText(this, "End page must be after the start page.", Toast.LENGTH_SHORT).show(); return }
         val minutes = intent.getIntExtra(EXTRA_VERIFY_MINUTES, 25).coerceIn(5, 180)
         val now = System.currentTimeMillis()
+        AttentionCoach.start(getSharedPreferences("attention", MODE_PRIVATE), now, minutes, "pdf")
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
         focus.edit().putBoolean("monitoring", true).putBoolean("verified_required", true)
             .putBoolean("session_completion_pending", false).putLong("session_started_at", now)

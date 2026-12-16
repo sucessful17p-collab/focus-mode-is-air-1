@@ -184,6 +184,23 @@ class MainActivity : Activity() {
         @JavascriptInterface fun isCompanionEnabled(): Boolean = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
         @JavascriptInterface fun isAdaptiveCompanionEnabled(): Boolean = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("adaptive_nudges", true)
         @JavascriptInterface fun getAdaptiveCompanionSummary(): String = AdaptiveCompanion.summary(getSharedPreferences("companion", MODE_PRIVATE))
+        @JavascriptInterface fun isAttentionCoachEnabled(): Boolean = getSharedPreferences("attention", MODE_PRIVATE).getBoolean("enabled", false)
+        @JavascriptInterface fun setAttentionCoachEnabled(enabled: Boolean) {
+            val prefs = getSharedPreferences("attention", MODE_PRIVATE)
+            prefs.edit().putBoolean("enabled", enabled).apply()
+            runOnUiThread { web.evaluateJavascript("window.updateAttentionSummary && window.updateAttentionSummary(${JSONObject.quote(AttentionCoach.summary(prefs))})", null) }
+        }
+        @JavascriptInterface fun recordAttentionRating(rating: Int) {
+            val prefs = getSharedPreferences("attention", MODE_PRIVATE)
+            AttentionCoach.recordNextRating(prefs, rating.coerceIn(1, 5))
+            runOnUiThread { web.evaluateJavascript("window.updateAttentionSummary && window.updateAttentionSummary(${JSONObject.quote(AttentionCoach.summary(prefs))})", null) }
+        }
+        @JavascriptInterface fun getAttentionSummary(): String = AttentionCoach.summary(getSharedPreferences("attention", MODE_PRIVATE))
+        @JavascriptInterface fun clearAttentionData() {
+            val prefs = getSharedPreferences("attention", MODE_PRIVATE)
+            AttentionCoach.clear(prefs)
+            runOnUiThread { web.evaluateJavascript("window.updateAttentionSummary && window.updateAttentionSummary(${JSONObject.quote(AttentionCoach.summary(prefs))})", null) }
+        }
         @JavascriptInterface fun setAdaptiveCompanionEnabled(enabled: Boolean) {
             getSharedPreferences("companion", MODE_PRIVATE).edit().putBoolean("adaptive_nudges", enabled).apply()
             sendBroadcast(Intent(FocusAccessibilityService.ACTION_COMPANION_SETTINGS).setPackage(packageName))
@@ -250,6 +267,7 @@ class MainActivity : Activity() {
                 }
                 val sessionMinutes = minutes.coerceIn(5, 180)
                 val startedAt = System.currentTimeMillis()
+                AttentionCoach.start(getSharedPreferences("attention", MODE_PRIVATE), startedAt, sessionMinutes, "timer")
                 val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
                 if (companionPrefs.getBoolean("enabled", false) && companionPrefs.getBoolean("adaptive_nudges", true)) {
                     AdaptiveCompanion.recordStart(companionPrefs, startedAt)
@@ -297,6 +315,7 @@ class MainActivity : Activity() {
                 }
                 val length = minutes.coerceIn(5, 180)
                 val startedAt = System.currentTimeMillis()
+                AttentionCoach.start(getSharedPreferences("attention", MODE_PRIVATE), startedAt, length, "video")
                 val focus = getSharedPreferences("focus", MODE_PRIVATE)
                 focus.edit().putBoolean("monitoring", true).putBoolean("verified_required", true).putBoolean("session_completion_pending", false)
                     .putLong("session_started_at", startedAt).putLong("session_ends_at", startedAt + length * 60_000L).putInt("session_minutes", length)
@@ -348,6 +367,7 @@ class MainActivity : Activity() {
     }
 
     private fun recordInterruptedSession(startAt: Long, endAt: Long, outcome: String) {
+        AttentionCoach.finish(getSharedPreferences("attention", MODE_PRIVATE), startAt, endAt, outcome)
         val study = getSharedPreferences("study", MODE_PRIVATE)
         if (startAt <= study.getLong("last_recorded_interrupted_start", 0L)) return
         recordSessionHistory(startAt, endAt, getSharedPreferences("focus", MODE_PRIVATE).getInt("session_minutes", 25), false, outcome)
@@ -619,6 +639,7 @@ class MainActivity : Activity() {
         val study = getSharedPreferences("study", MODE_PRIVATE)
         if (endAt <= study.getLong("last_awarded_session_end", 0L)) return false
         recordSessionHistory(startAt, endAt, duration, true, if (requireVerified) "verified" else "completed")
+        AttentionCoach.finish(getSharedPreferences("attention", MODE_PRIVATE), startAt, endAt, if (requireVerified) "verified" else "completed")
 
         val day = todayKey(endAt)
         val activeDays = study.getStringSet("active_study_days", emptySet()).orEmpty().toMutableSet()
