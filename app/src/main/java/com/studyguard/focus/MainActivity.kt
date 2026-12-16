@@ -44,7 +44,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
-    companion object { const val EXTRA_EMERGENCY_EXIT = "com.studyguard.focus.EMERGENCY_EXIT" }
+    companion object {
+        const val EXTRA_EMERGENCY_EXIT = "com.studyguard.focus.EMERGENCY_EXIT"
+        const val EXTRA_JEE_FOCUS_TOPIC = "com.studyguard.focus.JEE_FOCUS_TOPIC"
+    }
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private var cheerLayer: FrameLayout? = null
@@ -78,7 +81,11 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit() else syncWebState()
+                if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit() else {
+                    syncWebState()
+                    val queuedTopic = intent.getStringExtra(EXTRA_JEE_FOCUS_TOPIC)
+                    if (!queuedTopic.isNullOrBlank()) web.evaluateJavascript("window.queueTopicFocus && window.queueTopicFocus(${JSONObject.quote(queuedTopic.take(80))})", null)
+                }
             }
         }
         web.webChromeClient = WebChromeClient()
@@ -103,6 +110,10 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit()
+        val topic = intent.getStringExtra(EXTRA_JEE_FOCUS_TOPIC)
+        if (!topic.isNullOrBlank() && ::web.isInitialized) {
+            web.post { web.evaluateJavascript("window.queueTopicFocus && window.queueTopicFocus(${JSONObject.quote(topic.take(80))})", null) }
+        }
     }
     private fun completeEmergencyExit() {
         getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("monitoring", false)
