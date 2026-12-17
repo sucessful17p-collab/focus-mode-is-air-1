@@ -4,6 +4,8 @@ A small Android study-space starter project. Its optional cross-app focus remind
 
 PDFs open in StudyGuard's reader. After tapping **Done — take quiz**, the app extracts text locally from that PDF and generates three multiple-choice questions from its pages. The final **Done** button is available only after all three answers are correct. Completed PDFs are logged locally. Image-only/scanned PDFs or short PDFs without enough selectable text cannot generate the quiz and therefore cannot be marked done. Learning video links remain available, but they do not count as completed PDF study.
 
+The selected-video player provides speed choices reported as supported by the current YouTube video, a custom requested speed from 0.25× to 2× (rounded to the nearest rate that video supports), and a loop toggle. In verified sessions, loop repeats the selected timestamp segment; otherwise it repeats the full video. YouTube may limit available speed rates per video, so the app lists the rates exposed by the player API.
+
 ## Connect Shinobu to Ollama on a laptop
 
 In StudyGuard, open **Shinobu study guide**, enable **Use Ollama on my laptop**, enter the laptop's private Wi-Fi IPv4 address with port `11434` (for example, `http://192.168.1.20:11434`), and enter an installed model tag from `ollama list`. When enabled, Shinobu chat and companion check-ins use Ollama instead of the HTTPS chat backend. Chat text, the saved timetable, and study stats are sent to the configured laptop; StudyGuard restricts the Ollama target to private IPv4 addresses on port `11434`.
