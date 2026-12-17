@@ -39,7 +39,7 @@ object OllamaLocal {
         val model = normalizeModel(modelName)
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt.take(6000)))
-            .put(JSONObject().put("role", "user").put("content", userPrompt.take(8000)))
+            .put(JSONObject().put("role", "user").put("content", userPrompt.take(30_000)))
         val body = JSONObject().put("model", model).put("messages", messages).put("stream", false)
             .put("options", JSONObject().put("num_predict", 320))
         var connection: HttpURLConnection? = null

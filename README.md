@@ -6,6 +6,8 @@ PDFs open in StudyGuard's reader. After tapping **Done — take quiz**, the app 
 
 The selected-video player provides speed choices reported as supported by the current YouTube video, a custom requested speed from 0.25× to 2× (rounded to the nearest rate that video supports), and a loop toggle. In verified sessions, loop repeats the selected timestamp segment; otherwise it repeats the full video. YouTube may limit available speed rates per video, so the app lists the rates exposed by the player API.
 
+Tap **Summarize video with Shinobu** in the selected-video player to fetch available English captions and open a transcript-aware chat. Shinobu creates a short summary and accepts follow-up questions grounded in those captions, with timestamps where available. This requires Ollama to be enabled and reachable; videos without readable captions cannot be summarized this way. The player pauses while chatting and resumes when returning to it.
+
 ## Connect Shinobu to Ollama on a laptop
 
 In StudyGuard, open **Shinobu study guide**, enable **Use Ollama on my laptop**, enter the laptop's private Wi-Fi IPv4 address with port `11434` (for example, `http://192.168.1.20:11434`), and enter an installed model tag from `ollama list`. When enabled, Shinobu chat and companion check-ins use Ollama instead of the HTTPS chat backend. Chat text, the saved timetable, and study stats are sent to the configured laptop; StudyGuard restricts the Ollama target to private IPv4 addresses on port `11434`.

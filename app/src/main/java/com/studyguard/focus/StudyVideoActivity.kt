@@ -62,6 +62,8 @@ class StudyVideoActivity : Activity() {
     private var lastVideoPosition = -1f
     private var lastVideoAt = 0L
     private var coverageCheckRunning = false
+    private var videoChatLoading = false
+    private var resumeVideoAfterChat = false
     private var verificationLayer: View? = null
     private data class Caption(val start: Float, val end: Float, val text: String)
 
@@ -139,7 +141,7 @@ class StudyVideoActivity : Activity() {
         val code = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="referrer" content="strict-origin-when-cross-origin"><style>
             *{box-sizing:border-box}body{margin:0;background:#10131b;color:#f5f3ef;font:16px system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column}.head{padding:20px 18px 14px}.eyebrow{font-size:11px;letter-spacing:1.4px;color:#b5f2d2}.head h1{font-size:22px;margin:7px 0}.head p{font-size:13px;color:#aab2c0;margin:0}.player{width:100%;aspect-ratio:16/9;background:#000;position:relative}iframe{width:100%;height:100%;border:0}.controls{display:flex;gap:8px;padding:14px 14px;align-items:center}.controls button{padding:12px 8px;min-width:56px}.controls select{padding:11px;border-radius:12px;background:#293244;color:#fff;border:0;font:inherit}.playback{padding:0 18px 12px;display:flex;align-items:center;gap:10px}body.fullscreen .head,body.fullscreen .foot{display:none}body.fullscreen .player{position:fixed;inset:0;width:100vw;height:100vh;aspect-ratio:auto;z-index:10}body.fullscreen .playback{position:fixed;bottom:62px;left:0;right:0;z-index:12;background:#10131bcc;padding:12px}body.fullscreen .controls{position:fixed;bottom:0;left:0;right:0;z-index:12;background:#10131bcc;justify-content:center}body.fullscreen #fullbtn{position:fixed;top:14px;right:14px;z-index:13}.playback input{flex:1;accent-color:#b5f2d2}.time{font-size:12px;color:#aab2c0;min-width:82px;text-align:right}.controls button,.modal button{flex:1;border:0;border-radius:15px;padding:14px 10px;background:#b5f2d2;color:#122019;font-weight:750;font-size:15px}.foot{padding:0 20px;color:#9aa4b5;font-size:12px;line-height:1.5}.shield{position:absolute;inset:0;background:#111521f2;display:none;place-items:center;text-align:center;padding:25px;z-index:2}.shield b{font-size:23px}.shield p{color:#c4cbd7;line-height:1.5}.overlay{position:fixed;inset:0;background:#070910eF;display:none;align-items:center;justify-content:center;padding:20px;z-index:5}.modal{width:min(100%,430px);background:#1a1e29;border:1px solid #454b60;border-radius:28px;padding:22px;text-align:center;box-shadow:0 20px 80px #000a}.portrait{width:196px;height:196px;object-fit:cover;border-radius:50%;border:4px solid #bea7ff;background:#262333}.name{font-weight:800;font-size:23px;margin:10px 0 5px}.quote{font-size:18px;line-height:1.48;color:#e8e7ee;margin:10px 0 20px}.modal button{width:100%;flex:none}.fallback{font-size:65px;display:none}
-            </style></head><body><div class="head"><div class="eyebrow">STUDY VIDEO · ONE LINK</div><h1>Your selected lesson</h1><p>Pause reminders stay in this player. Other videos are not listed here.</p></div><div class="player"><div id="player"></div><div class="shield" id="shield"><div><b>Study video finished</b><p>That was the selected lesson. Return to your study list when you’re ready.</p><button onclick="Android.closePlayer()">Back to study list</button></div></div></div><div class="playback"><input id="seek" type="range" min="0" max="100" value="0" onchange="seekTo(this.value)" aria-label="Seek video"><span class="time" id="time">0:00 / 0:00</span></div><div class="controls" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))"><button onclick="jump(-10)">−10s</button><button onclick="toggleVideo()" id="play">Play / Pause</button><button onclick="jump(10)">+10s</button><button id="fullbtn" onclick="toggleFullscreen()">Full screen</button><button id="loopbtn" onclick="toggleLoop()" aria-pressed="false">Loop: Off</button><select id="speed" onchange="setSpeed(this.value)" aria-label="Playback speed"><option value="1" selected>1×</option></select></div><div id="customSpeedControls" style="display:flex;gap:8px;padding:0 14px 12px;align-items:center"><label for="requestedSpeed">Custom speed</label><input id="requestedSpeed" type="number" min="0.25" max="2" step="0.05" value="1" style="width:86px;padding:9px;border-radius:10px" aria-label="Requested playback speed"><span>×</span><button onclick="applyRequestedSpeed()" style="padding:10px;border:0;border-radius:10px;background:#b5f2d2;color:#122019">Apply</button><span id="speedNote" aria-live="polite"></span></div><p class="foot">Custom speed uses the nearest rate supported by this video. Loop repeats the selected segment during verified study.</p><div class="overlay" id="overlay"><div class="modal"><img id="portrait" class="portrait" alt="Anime character"><div class="fallback" id="fallback">🏴‍☠️</div><div class="name" id="name"></div><div class="quote" id="quote"></div><button id="next" onclick="nextReminder()">Next reminder</button></div></div>
+            </style></head><body><div class="head"><div class="eyebrow">STUDY VIDEO · ONE LINK</div><h1>Your selected lesson</h1><p>Pause reminders stay in this player. Other videos are not listed here.</p></div><div class="player"><div id="player"></div><div class="shield" id="shield"><div><b>Study video finished</b><p>That was the selected lesson. Return to your study list when you’re ready.</p><button onclick="Android.closePlayer()">Back to study list</button></div></div></div><div class="playback"><input id="seek" type="range" min="0" max="100" value="0" onchange="seekTo(this.value)" aria-label="Seek video"><span class="time" id="time">0:00 / 0:00</span></div><div class="controls" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr))"><button onclick="jump(-10)">−10s</button><button onclick="toggleVideo()" id="play">Play / Pause</button><button onclick="jump(10)">+10s</button><button id="fullbtn" onclick="toggleFullscreen()">Full screen</button><button id="loopbtn" onclick="toggleLoop()" aria-pressed="false">Loop: Off</button><select id="speed" onchange="setSpeed(this.value)" aria-label="Playback speed"><option value="1" selected>1×</option></select></div><div id="customSpeedControls" style="display:flex;gap:8px;padding:0 14px 12px;align-items:center"><label for="requestedSpeed">Custom speed</label><input id="requestedSpeed" type="number" min="0.25" max="2" step="0.05" value="1" style="width:86px;padding:9px;border-radius:10px" aria-label="Requested playback speed"><span>×</span><button onclick="applyRequestedSpeed()" style="padding:10px;border:0;border-radius:10px;background:#b5f2d2;color:#122019">Apply</button><span id="speedNote" aria-live="polite"></span></div><button id="summaryBtn" onclick="Android.openVideoShinobu(player&&player.getVideoData?player.getVideoData().title:'')" style="margin:0 14px 12px;padding:13px;border:0;border-radius:14px;background:#bea7ff;color:#17121f;font-weight:700">Summarize video with Shinobu · ask follow-ups</button><p class="foot">Custom speed uses the nearest rate supported by this video. Loop repeats the selected segment during verified study.</p><div class="overlay" id="overlay"><div class="modal"><img id="portrait" class="portrait" alt="Anime character"><div class="fallback" id="fallback">🏴‍☠️</div><div class="name" id="name"></div><div class="quote" id="quote"></div><button id="next" onclick="nextReminder()">Next reminder</button></div></div>
             <script>
             let player,ready=false,pauseCard=false,ending=false,pauseTimer=0,progressTimer=0,loopEnabled=false,lastSegmentLoop=0;
             const verifyRange=VERIFIED_RANGE,verifyFrom=VIDEO_START_SECONDS,verifyTo=VIDEO_END_SECONDS;
@@ -185,6 +187,36 @@ class StudyVideoActivity : Activity() {
         }
         verificationWatcher = task
         handler.post(task)
+    }
+
+    private fun openVideoShinobuChat(videoTitle: String) {
+        if (videoChatLoading) return
+        val videoId = intent.getStringExtra(EXTRA_VIDEO_ID) ?: return
+        videoChatLoading = true
+        web.evaluateJavascript("if(player){player.pauseVideo()};document.getElementById('summaryBtn').textContent='Loading captions…'", null)
+        Toast.makeText(this, "Getting the video's available captions…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val lines = fetchCaptionLines(videoId)
+            val transcript = StringBuilder()
+            for (line in lines) {
+                val cue = "[${timeLabel(line.start)}] ${line.text}\n"
+                if (transcript.length + cue.length > 24_000) break
+                transcript.append(cue)
+            }
+            runOnUiThread {
+                videoChatLoading = false
+                web.evaluateJavascript("document.getElementById('summaryBtn').textContent='Summarize video with Shinobu · ask follow-ups'", null)
+                if (transcript.isBlank()) {
+                    Toast.makeText(this, "No readable YouTube captions were found for this video.", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                val intent = Intent(this, ShinobuChatActivity::class.java)
+                    .putExtra(ShinobuChatActivity.EXTRA_VIDEO_TRANSCRIPT, transcript.toString())
+                    .putExtra(ShinobuChatActivity.EXTRA_VIDEO_TITLE, videoTitle.ifBlank { "Selected video" })
+                resumeVideoAfterChat = true
+                startActivity(intent)
+            }
+        }.apply { name = "StudyGuard-Video-Summary-Captions"; isDaemon = true; start() }
     }
 
     private fun recordVideoProgress(position: Float, state: Int) {
@@ -391,6 +423,10 @@ class StudyVideoActivity : Activity() {
     override fun onResume() {
         super.onResume()
         getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", true).apply()
+        if (resumeVideoAfterChat) {
+            resumeVideoAfterChat = false
+            if (!verificationUiOpen) web.postDelayed({ if (!isFinishing) web.evaluateJavascript("if(player&&!ending){player.playVideo()}", null) }, 250)
+        }
     }
 
     override fun onPause() {
@@ -408,6 +444,7 @@ class StudyVideoActivity : Activity() {
         @JavascriptInterface fun resumeStudyVideo() = runOnUiThread { web.evaluateJavascript("if(player){player.playVideo()}", null) }
         @JavascriptInterface fun closePlayer() = runOnUiThread { finish() }
         @JavascriptInterface fun reportVideoProgress(position: Float, state: Int) = runOnUiThread { recordVideoProgress(position, state) }
+        @JavascriptInterface fun openVideoShinobu(title: String?) = runOnUiThread { openVideoShinobuChat(title.orEmpty().take(160)) }
     }
 
     private fun speak(who: String, line: String) {

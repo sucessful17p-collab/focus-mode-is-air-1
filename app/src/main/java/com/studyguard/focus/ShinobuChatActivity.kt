@@ -31,6 +31,10 @@ import java.util.Locale
 
 /** User-started conversational study guide. Microphone is used only after an explicit tap. */
 class ShinobuChatActivity : Activity() {
+    companion object {
+        const val EXTRA_VIDEO_TRANSCRIPT = "com.studyguard.focus.VIDEO_TRANSCRIPT"
+        const val EXTRA_VIDEO_TITLE = "com.studyguard.focus.VIDEO_TITLE"
+    }
     private lateinit var transcript: LinearLayout
     private lateinit var input: EditText
     private lateinit var status: TextView
@@ -40,6 +44,7 @@ class ShinobuChatActivity : Activity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var listening = false
+    private var videoTranscript = ""
     private val voiceRequest = 781
     private val micPermissionRequest = 782
     private val lipHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -49,6 +54,7 @@ class ShinobuChatActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(25, 20, 35)
         window.navigationBarColor = Color.rgb(25, 20, 35)
+        videoTranscript = intent.getStringExtra(EXTRA_VIDEO_TRANSCRIPT).orEmpty().take(24_000)
         tts = TextToSpeech(this) { result ->
             ttsReady = result == TextToSpeech.SUCCESS
             if (ttsReady) tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -60,7 +66,16 @@ class ShinobuChatActivity : Activity() {
             })
         }
         buildScreen()
-        addMessage("Shinobu", "Hello! Ask me about your timetable, focus progress, or a study question. You can type, or tap Talk to use Android speech recognition. I only listen after you ask me to.")
+        if (videoTranscript.isNotBlank()) {
+            val title = intent.getStringExtra(EXTRA_VIDEO_TITLE).orEmpty().ifBlank { "your selected video" }
+            addMessage("Shinobu", "I’ve loaded captions from $title. I’ll summarize what they say, then you can ask me follow-up questions about the video.")
+            input.post {
+                input.setText("Summarize this video in five concise bullet points. Then list key terms and one review question. Use the transcript timestamps when useful, and do not add facts that the captions do not support.")
+                sendQuestion()
+            }
+        } else {
+            addMessage("Shinobu", "Hello! Ask me about your timetable, focus progress, or a study question. You can type, or tap Talk to use Android speech recognition. I only listen after you ask me to.")
+        }
     }
 
     private fun buildScreen() {
@@ -95,7 +110,7 @@ class ShinobuChatActivity : Activity() {
         scroll.addView(transcript)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 3f).apply { bottomMargin = dp(8) })
 
-        status = TextView(this).apply { text = "Tap Talk to dictate. Timetable and progress help work offline; open-ended answers use your configured HTTPS backend."; setTextColor(0xFFD8C9DF.toInt()); textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(4), dp(4), dp(4), dp(6)) }
+        status = TextView(this).apply { text = if (videoTranscript.isNotBlank()) "Video captions are included in Shinobu’s Ollama request. You can ask follow-up questions below." else "Tap Talk to dictate. Timetable and progress help work offline; open-ended answers use your configured model or HTTPS backend."; setTextColor(0xFFD8C9DF.toInt()); textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(4), dp(4), dp(4), dp(6)) }
         root.addView(status, LinearLayout.LayoutParams(-1, -2))
         input = EditText(this).apply {
             hint = "Ask Shinobu a question"; setTextColor(Color.WHITE); setHintTextColor(0xFFB8A9BE.toInt())
@@ -203,6 +218,9 @@ class ShinobuChatActivity : Activity() {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
                 val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
                 val useOllama = prefs.getBoolean("ollama_enabled", false)
+                if (videoTranscript.isNotBlank() && !useOllama) {
+                    throw IllegalStateException("Enable Ollama in Shinobu study guide settings to summarize or ask questions about this video transcript.")
+                }
                 if (useOllama) {
                     val focus = getSharedPreferences("focus", MODE_PRIVATE)
                     val context = JSONObject().put("task", currentTask(prefs.getString("schedule", "").orEmpty()))
@@ -210,8 +228,10 @@ class ShinobuChatActivity : Activity() {
                         .put("stats", companionStats())
                         .put("focus_active", focus.getBoolean("monitoring", false))
                         .put("in_study_screen", focus.getBoolean("study_screen_active", false))
-                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words. Supplied app context: $context"
-                    answer = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), systemPrompt, question)
+                    val videoInstruction = if (videoTranscript.isNotBlank()) " A timestamped video transcript follows in the user's message. For video questions, answer only from that transcript, cite timestamps where possible, say when it does not contain the answer, and do not invent details." else ""
+                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words.$videoInstruction Supplied app context: $context"
+                    val userPrompt = if (videoTranscript.isNotBlank()) "$question\n\nTIMESTAMPED VIDEO TRANSCRIPT (caption source):\n$videoTranscript" else question
+                    answer = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), systemPrompt, userPrompt)
                 } else if (endpoint.isBlank()) {
                     answer = localCompanionReply(question)
                     offlineAnswer = answer != null
