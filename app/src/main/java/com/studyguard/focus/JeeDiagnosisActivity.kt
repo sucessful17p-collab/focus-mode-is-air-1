@@ -3,6 +3,7 @@ package com.studyguard.focus
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -15,6 +16,9 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -27,6 +31,8 @@ class JeeDiagnosisActivity : Activity() {
     companion object {
         private const val REQUEST_VOICE = 6101
         private const val REQUEST_VIDEO = 6102
+        private const val REQUEST_SCAN_IMAGE = 6103
+        private const val REQUEST_SCAN_CAMERA = 6104
     }
     private lateinit var question: EditText
     private lateinit var options: List<EditText>
@@ -42,6 +48,7 @@ class JeeDiagnosisActivity : Activity() {
     private var videoUri: Uri? = null
     private var selectedOption = ""
     private var confidence = 0
+    private var scanCameraUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +63,8 @@ class JeeDiagnosisActivity : Activity() {
         content.addView(button("Queue a verified focus session for this topic") { queueTopicFocus() }, lp())
         content.addView(button("Reset my local learning profile") { confirmResetProfile() }, lp())
         content.addView(button("Load the 5 m incline example") { loadExample() }, lp())
+        content.addView(button("Scan a question · camera or photo") { chooseScanSource() }, lp())
+        content.addView(button("Ask Shinobu to explain scanned question") { explainScannedQuestion() }, lp())
         topic = field("Topic label · e.g. Mechanics / Work-energy", multiline = false).apply { setText("Mechanics / Work-energy") }
         content.addView(topic)
         question = field("Question and given values", multiline = true); content.addView(question)
@@ -131,6 +140,93 @@ class JeeDiagnosisActivity : Activity() {
         startActivityForResult(intent, REQUEST_VIDEO)
     }
 
+    private fun chooseScanSource() {
+        AlertDialog.Builder(this).setTitle("Scan a study question")
+            .setItems(arrayOf("Take a photo", "Choose a photo")) { _, choice ->
+                if (choice == 0) captureQuestionPhoto() else chooseQuestionPhoto()
+            }.show()
+    }
+
+    private fun chooseQuestionPhoto() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
+        try { startActivityForResult(intent, REQUEST_SCAN_IMAGE) }
+        catch (_: Exception) { status.text = "No photo picker is available on this phone." }
+    }
+
+    private fun captureQuestionPhoto() {
+        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        if (intent.resolveActivity(packageManager) == null) { status.text = "No camera app is available."; return }
+        try { startActivityForResult(intent, REQUEST_SCAN_CAMERA) }
+        catch (_: Exception) { status.text = "Could not open the camera." }
+    }
+
+    private fun recognizeQuestion(uri: Uri? = null, bitmap: Bitmap? = null) {
+        status.text = "Reading the question on this phone…"
+        try {
+            val image = if (bitmap != null) InputImage.fromBitmap(bitmap, 0) else InputImage.fromFilePath(this, uri ?: error("No scan image was received."))
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
+                .addOnSuccessListener { result ->
+                    val text = result.text.trim()
+                    if (text.length < 8) { status.text = "I couldn’t read enough text. Retake the photo with clear, bright focus."; return@addOnSuccessListener }
+                    showRecognizedQuestion(text)
+                }
+                .addOnFailureListener { error -> status.text = "Scan failed: ${error.message ?: "could not read the image"}. Try another photo." }
+        } catch (error: Exception) { status.text = "Could not open that image: ${error.message ?: "unsupported image"}." }
+    }
+
+    private fun showRecognizedQuestion(text: String) {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val optionRegex = Regex("^\\(?([A-D])\\)?[.)]\\s*(.+)$", RegexOption.IGNORE_CASE)
+        val parsed = lines.mapNotNull { line -> optionRegex.find(line)?.let { it.groupValues[1].uppercase(Locale.ROOT) to it.groupValues[2] } }.toMap()
+        val questionText = lines.filterNot { optionRegex.containsMatchIn(it) }.joinToString("\n")
+        AlertDialog.Builder(this).setTitle("Review scanned text")
+            .setMessage("Check OCR before using it. The scan stays on this phone until you choose to ask your configured AI.\n\n${text.take(1800)}")
+            .setNegativeButton("Retake", null)
+            .setPositiveButton("Use text") { _, _ ->
+                question.setText(questionText.ifBlank { text })
+                parsed.forEach { (label, value) -> options[label[0] - 'A'].setText(value) }
+                status.text = if (parsed.isEmpty()) "Question text filled. Add or check choices, then use the decoder or ask Shinobu." else "Question and ${parsed.size} detected choice(s) filled. Check the OCR, then ask Shinobu or decode your answer."
+            }.show()
+    }
+
+    private fun explainScannedQuestion() {
+        val prompt = question.text.toString().trim()
+        if (prompt.isBlank()) { status.text = "Scan a question or enter its text first."; return }
+        val prefs = getSharedPreferences("companion", MODE_PRIVATE)
+        val useOllama = prefs.getBoolean("ollama_enabled", false)
+        val endpoint = prefs.getString("endpoint", "").orEmpty()
+        if (!useOllama && !endpoint.startsWith("https://", true)) {
+            status.text = "Enable your laptop Ollama or save an HTTPS AI backend in Shinobu settings first."; return
+        }
+        val destination = if (useOllama) "your configured Ollama laptop" else Uri.parse(endpoint).host ?: "your configured HTTPS backend"
+        AlertDialog.Builder(this).setTitle("Ask Shinobu about this scan?")
+            .setMessage("The recognized question text will be sent to $destination for an explanation. The photo itself stays on this phone.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Ask Shinobu") { _, _ ->
+                status.text = "Shinobu is explaining the scanned question…"
+                Thread {
+                    try {
+                        val system = "You are Shinobu, a concise and careful study tutor. Explain the question and a clear solving method step by step. If OCR text is incomplete or ambiguous, state what is unclear and do not invent missing values. Do not assume an answer key."
+                        val reply = if (useOllama) {
+                            OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), system, prompt)
+                        } else {
+                            val body = JSONObject().put("message", prompt).put("context", JSONObject().put("task", system).put("source", "student-confirmed on-device OCR scan"))
+                            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"; connectTimeout = 12_000; readTimeout = 90_000; doOutput = true; instanceFollowRedirects = false
+                                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            }
+                            try {
+                                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                                val code = connection.responseCode
+                                if (code !in 200..299) error("AI backend returned HTTP $code.")
+                                JSONObject(connection.inputStream.bufferedReader().use { it.readText().take(30_000) }).optString("reply").ifBlank { error("The AI backend returned no explanation.") }
+                            } finally { connection.disconnect() }
+                        }
+                        runOnUiThread { status.text = "SHINOBU · SCAN EXPLANATION\n\n$reply" }
+                    } catch (error: Exception) { runOnUiThread { status.text = "Could not explain this scan: ${error.message ?: "connection failed"}" } }
+                }.apply { name = "JEE-scan-explanation"; isDaemon = true; start() }
+            }.show()
+    }
+
     @Deprecated("Android activity result compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -142,6 +238,13 @@ class JeeDiagnosisActivity : Activity() {
             videoUri = data.data
             try { videoUri?.let { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } } catch (_: SecurityException) { }
             status.text = if (videoUri != null) "Video selected. It stays on this phone unless you confirm analysis below." else "No video selected."
+        } else if (requestCode == REQUEST_SCAN_IMAGE) {
+            val uri = data.data ?: return
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+            recognizeQuestion(uri = uri)
+        } else if (requestCode == REQUEST_SCAN_CAMERA) {
+            val bitmap = data.extras?.get("data") as? Bitmap
+            if (bitmap == null) status.text = "Camera did not return a photo. Choose an existing photo instead." else recognizeQuestion(bitmap = bitmap)
         }
     }
 

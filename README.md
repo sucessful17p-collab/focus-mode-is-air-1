@@ -14,6 +14,10 @@ In StudyGuard, open **Shinobu study guide**, enable **Use Ollama on my laptop**,
 
 Ollama listens on `127.0.0.1:11434` by default. To allow the phone to reach it, set the Windows user environment variable `OLLAMA_HOST` to `0.0.0.0:11434`, quit and restart Ollama, and allow inbound port `11434` only on the Windows **Private** network profile. Connect the phone and laptop to the same trusted Wi-Fi, use the laptop's Wi-Fi IPv4 address from `ipconfig`, and keep that port blocked on public networks. Ollama has no built-in login, so do not expose the port beyond your trusted LAN. The Ollama API is `POST /api/chat`; see [Ollama's API docs](https://github.com/ollama/ollama/blob/main/docs/api/introduction.mdx) and [network configuration FAQ](https://ollama.readthedocs.io/en/faq/#how-can-i-expose-ollama-on-my-network).
 
+## Scan a question
+
+In **JEE option mistake decoder**, tap **Scan a question · camera or photo**. Choose a photo or capture one, review the on-device OCR text, and then use the decoder fields or ask Shinobu to explain the recognized question. OCR uses the bundled ML Kit Latin text model; the photo stays on the phone, and only recognized text is sent after you confirm an AI request. Check and correct OCR before relying on formulas, symbols, or answer choices. The camera app may return a low-resolution preview; selecting a clear photo gives better results. See [ML Kit Text Recognition for Android](https://developers.google.com/ml-kit/vision/text-recognition/v2/android).
+
 ## Build
 
 Open this folder in Android Studio and let Gradle sync, then use **Build > Build APK(s)**. Gradle downloads PdfBox-Android 2.0.27.0 from Maven Central for local PDF text extraction. Requires Android SDK 35 and Java 17. This workspace did not include an Android/Java build toolchain, so no APK binary is included.
