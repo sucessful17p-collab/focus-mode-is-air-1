@@ -64,6 +64,8 @@ class FocusAccessibilityService : AccessibilityService() {
     private var trackedSince = 0L
     private var usageFlush: Runnable? = null
     private var foregroundWatchdog: Runnable? = null
+    private var parentControlPollTask: Runnable? = null
+    @Volatile private var parentControlPollInFlight = false
     private var pendingUserAppClickUntil = 0L
     private var companionScheduleTask: Runnable? = null
     private var companionPlayer: MediaPlayer? = null
@@ -114,6 +116,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 ACTION_SESSION_CHANGED -> {
                     closeTrackedApp()
                     scheduleSessionExpiry()
+                    scheduleParentControlPoll()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     val foreground = rootInActiveWindow?.packageName?.toString()
                     if (prefs.getBoolean("monitoring", false) && foreground != null) trackApp(foreground, System.currentTimeMillis(), false)
@@ -157,6 +160,7 @@ class FocusAccessibilityService : AccessibilityService() {
             companionPrefs.edit().putBoolean("welcome_pending", true).apply()
         }
         scheduleSessionExpiry()
+        scheduleParentControlPoll()
         scheduleCompanionCheck()
         if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) showPendingLockReminder()
     }
@@ -681,6 +685,58 @@ class FocusAccessibilityService : AccessibilityService() {
         pairAfterCurrentCard = true
         closeTaskAfterPair = true
         handler.postDelayed({ showCard("luffy") }, 500)
+    }
+
+    /** Polls only after the student paired a parent and enabled parent mode on this phone. */
+    private fun scheduleParentControlPoll(delayMs: Long = 1_000L) {
+        parentControlPollTask?.let { handler.removeCallbacks(it) }
+        parentControlPollTask = null
+        val settings = try { ParentControlClient.settings(this) } catch (_: Exception) { return }
+        if (!settings.optBoolean("enabled", false) || !settings.optBoolean("paired", false)) return
+        val task = Runnable {
+            parentControlPollTask = null
+            if (parentControlPollInFlight) { scheduleParentControlPoll(15_000L); return@Runnable }
+            parentControlPollInFlight = true
+            Thread {
+                try {
+                    val commands = ParentControlClient.poll(this)
+                    commands.forEach { command ->
+                        val accepted = applyParentFocusCommand(command)
+                        val id = command.optString("id")
+                        if (id.matches(Regex("[0-9a-fA-F-]{36}"))) ParentControlClient.acknowledge(this, id, accepted)
+                    }
+                    val focus = getSharedPreferences("focus", MODE_PRIVATE)
+                    ParentControlClient.publishStatus(this, focus.getBoolean("monitoring", false), focus.getLong("session_ends_at", 0L))
+                } catch (_: Exception) {
+                    // The next poll retries; no server response can disable the student's local controls.
+                } finally {
+                    handler.post {
+                        parentControlPollInFlight = false
+                        scheduleParentControlPoll(15_000L)
+                    }
+                }
+            }.apply { name = "StudyGuard-Parent-Command-Poll"; isDaemon = true; start() }
+        }
+        parentControlPollTask = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    private fun applyParentFocusCommand(command: JSONObject): Boolean {
+        if (command.optString("command") != "start_focus") return false
+        val parentPrefs = getSharedPreferences("parent_control", MODE_PRIVATE)
+        if (!parentPrefs.getBoolean("enabled", false) || !ParentControlClient.settings(this).optBoolean("paired", false)) return false
+        val focus = getSharedPreferences("focus", MODE_PRIVATE)
+        if (focus.getBoolean("monitoring", false)) return false
+        val minutes = command.optInt("minutes", 0)
+        if (minutes !in 5..180) return false
+        val startedAt = System.currentTimeMillis()
+        AttentionCoach.start(getSharedPreferences("attention", MODE_PRIVATE), startedAt, minutes, "parent")
+        focus.edit().putBoolean("monitoring", true).putInt("session_minutes", minutes)
+            .putLong("session_started_at", startedAt).putLong("session_ends_at", startedAt + minutes * 60_000L)
+            .putBoolean("session_completion_pending", false).putBoolean("verified_required", false).apply()
+        sendBroadcast(Intent(ACTION_SESSION_CHANGED).setPackage(packageName))
+        handler.post { Toast.makeText(this, "Parent-requested focus started · you can use the emergency exit at any time.", Toast.LENGTH_LONG).show() }
+        return true
     }
 
     private fun scheduleSessionExpiry() {

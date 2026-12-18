@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#17121f"><title>StudyGuard Parent Control</title><link rel="stylesheet" href="/parent/style.css"></head>
+<body><main class="wrap"><header><div class="mark">SG</div><div><h1>StudyGuard · Parent Control</h1><p>Pair with a student phone and request a timed focus session.</p></div></header>
+<div id="notice" class="notice" role="status"></div>
+<section id="auth" class="panel"><h2>Parent account</h2><p>Create an account or sign in. Use a private password you don’t use elsewhere.</p><label>Email<input id="email" type="email" autocomplete="email" maxlength="254"></label><label>Password<input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="200"></label><div class="actions"><button id="register">Register as parent</button><button id="login" class="secondary">Sign in</button></div><small>Passwords need at least 12 characters. The server stores a salted password hash.</small></section>
+<section id="dashboard" hidden>
+  <section class="panel"><div class="row"><div><h2>Link a student phone</h2><p>Generate a one-time code. It expires in 10 minutes and can be used once.</p></div><button id="makeCode">Generate code</button></div><div id="pairCode" class="pair-code" hidden></div><p class="hint">The student must enter this code in StudyGuard and confirm the pairing on their phone. Pairing shares focus-session status and lets you queue a timed start request.</p></section>
+  <section class="panel"><div class="row"><div><h2>Linked student phones</h2><p>Last contact and active focus status.</p></div><button id="refresh" class="secondary">Refresh</button></div><div id="students" class="students"></div></section>
+  <p class="safety">Student safeguards: focus starts only after the student explicitly pairs and enables parent mode. A queued request expires after 24 hours. The student can reject or use the visible emergency exit. Android’s lock-screen, force-stop, and accessibility controls remain under the device user’s control.</p>
+  <button id="logout" class="link">Sign out</button>
+</section></main><script src="/parent/app.js" defer></script></body></html>

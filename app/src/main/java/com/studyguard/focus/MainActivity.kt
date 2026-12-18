@@ -122,6 +122,7 @@ class MainActivity : Activity() {
             .putBoolean("session_completion_pending", false).putBoolean("verified_required", false).putLong("session_ends_at", 0L)
             .putLong("session_started_at", 0L).putLong("completed_session_end", 0L)
             .putLong("session_completed_start", 0L).apply()
+        getSharedPreferences("parent_control", MODE_PRIVATE).edit().putBoolean("enabled", false).apply()
         sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
         val leave = {
             try { stopLockTask() } catch (_: Exception) { }
@@ -251,6 +252,40 @@ class MainActivity : Activity() {
                 runOnUiThread { Toast.makeText(this@MainActivity, e.message ?: "Check Ollama settings.", Toast.LENGTH_LONG).show() }
                 return false
             }
+        }
+        @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
+            .put("service_enabled", isFocusServiceEnabled()).toString()
+        @JavascriptInterface fun saveParentControlSettings(enabled: Boolean, baseUrl: String, deviceLabel: String): Boolean {
+            return try {
+                ParentControlClient.saveSettings(this@MainActivity, enabled, baseUrl, deviceLabel)
+                sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                if (enabled && !isFocusServiceEnabled()) runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Enable StudyGuard focus reminders so this phone can check for parent requests.", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                true
+            } catch (e: IllegalArgumentException) {
+                runOnUiThread { Toast.makeText(this@MainActivity, e.message ?: "Check parent-control settings.", Toast.LENGTH_LONG).show() }
+                false
+            }
+        }
+        @JavascriptInterface fun pairWithParent(code: String) {
+            Thread {
+                try {
+                    ParentControlClient.pair(this@MainActivity, code)
+                    sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                    runOnUiThread { web.evaluateJavascript("window.parentPairResult(true,${JSONObject.quote("Parent pairing verified. Enable StudyGuard focus reminders so parent requests can reach this phone.")})", null) }
+                } catch (e: Exception) {
+                    runOnUiThread { web.evaluateJavascript("window.parentPairResult(false,${JSONObject.quote(e.message ?: "Could not verify the parent code.")})", null) }
+                }
+            }.apply { name = "StudyGuard-Parent-Pairing"; isDaemon = true; start() }
+        }
+        @JavascriptInterface fun unlinkParentControl() {
+            Thread {
+                ParentControlClient.unlink(this@MainActivity)
+                sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                runOnUiThread { Toast.makeText(this@MainActivity, "Parent link removed.", Toast.LENGTH_SHORT).show() }
+            }.apply { name = "StudyGuard-Parent-Unlink"; isDaemon = true; start() }
         }
         @JavascriptInterface fun callCompanion() {
             if (!isFocusServiceEnabled()) {
