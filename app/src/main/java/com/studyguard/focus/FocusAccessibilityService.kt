@@ -1248,7 +1248,7 @@ class FocusAccessibilityService : AccessibilityService() {
             video.setVideoURI(Uri.fromFile(file))
             video.setOnPreparedListener { player ->
                 if (android.os.Build.VERSION.SDK_INT >= 23) {
-                    player.setVideoScalingMode(if (assetName == "other_app_reminder.mp4") MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                    player.setVideoScalingMode(if (personalFile != null || assetName == "other_app_reminder.mp4") MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
                 }
                 player.isLooping = personalFile == null && assetName != "other_app_reminder.mp4"
                 if (personalFile != null && personal.optBoolean("speak", false)) {

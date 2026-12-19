@@ -8,11 +8,16 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.InputFilter
 import android.view.Gravity
 import android.widget.*
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.ceil
 
 class ReminderStudioActivity : Activity() {
     private val labels = listOf("Kanao · YouTube Shorts", "Shinobu · YouTube videos", "Zoro · End reminder", "Luffy · Lock reminder", "Other apps · Strict mode")
@@ -24,6 +29,12 @@ class ReminderStudioActivity : Activity() {
     private lateinit var speak: CheckBox
     private lateinit var status: TextView
     private lateinit var generate: Button
+    private lateinit var motion: Spinner
+    private lateinit var accent: Spinner
+    private val accents = listOf(0xFFB5F2D2.toInt(), 0xFFCEB3FF.toInt(), 0xFFFFAFD4.toInt(), 0xFFFFD28A.toInt())
+    private val durations = listOf(4, 6, 8, 10, 14, 20)
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
     private var photo: Uri? = null
     private var loadedSlot = -1
     private val cancelled = AtomicBoolean(false)
@@ -32,6 +43,7 @@ class ReminderStudioActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tts = TextToSpeech(this) { status -> ttsReady = status == TextToSpeech.SUCCESS }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(20), dp(18), dp(24)); setBackgroundColor(0xFF10131B.toInt()) }
         fun label(value: String) = TextView(this).apply { text = value; setTextColor(0xFFB5F2D2.toInt()); textSize = 15f; setPadding(0, dp(10), 0, dp(5)) }
         fun button(value: String, action: () -> Unit) = Button(this).apply { text = value; isAllCaps = false; setOnClickListener { action() } }
@@ -50,12 +62,17 @@ class ReminderStudioActivity : Activity() {
             catch (_: Exception) { status.text = "No image picker is available." }
         })
         body.addView(button("Use bundled character frame") { photo = null; status.text = "Using the bundled frame for this reminder, if available." })
-        speak = CheckBox(this).apply { text = "Read the message aloud during playback"; setTextColor(-1) }; body.addView(speak)
+        speak = CheckBox(this).apply { text = "Embed spoken message in the video"; setTextColor(-1) }; body.addView(speak)
+        body.addView(TextView(this).apply { text = "Your Android speech engine may use a network connection. If embedding fails, playback will try speaking aloud."; setTextColor(0xFFBAC4D1.toInt()) })
         body.addView(label("Clip length"))
-        val length = Spinner(this).apply { adapter = ArrayAdapter(this@ReminderStudioActivity, android.R.layout.simple_spinner_dropdown_item, listOf("4 seconds", "6 seconds", "8 seconds", "10 seconds")); setSelection(1) }
+        val length = Spinner(this).apply { adapter = ArrayAdapter(this@ReminderStudioActivity, android.R.layout.simple_spinner_dropdown_item, durations.map { "$it seconds" }); setSelection(1) }
         body.addView(length)
+        body.addView(label("Camera motion"))
+        motion = Spinner(this).apply { adapter = ArrayAdapter(this@ReminderStudioActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Gentle", "Smooth", "Dynamic")); setSelection(1) }; body.addView(motion)
+        body.addView(label("Caption accent"))
+        accent = Spinner(this).apply { adapter = ArrayAdapter(this@ReminderStudioActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Mint", "Lavender", "Rose", "Amber")) }; body.addView(accent)
         status = TextView(this).apply { setTextColor(0xFFBAC4D1.toInt()); textSize = 14f; setPadding(0, dp(10), 0, dp(10)) }
-        generate = button("Generate preview") { generateClip(listOf(4, 6, 8, 10)[length.selectedItemPosition]) }
+        generate = button("Generate preview") { generateClip(durations[length.selectedItemPosition]) }
         body.addView(generate)
         body.addView(button("Restore original reminder") {
             val key = slot()
@@ -76,7 +93,9 @@ class ReminderStudioActivity : Activity() {
         val saved = PersonalReminders.settings(this, PersonalReminders.slots[index])
         name.setText(saved.optString("name", names[index]))
         message.setText(saved.optString("message", listOf("You play to win. Return to your study goal.", "Stay with the lesson. You can do this.", "Your focus is your strength. Keep studying.", "Come back and study. You've got this.", "Return to your study session.")[index]))
-        speak.isChecked = saved.optBoolean("speak", false)
+        speak.isChecked = saved.optBoolean("speak", false) || saved.optBoolean("embedded_audio", false)
+        motion.setSelection(saved.optInt("motion", 1).coerceIn(0, 2))
+        accent.setSelection(saved.optInt("accent", 0).coerceIn(accents.indices))
         photo = null
         status.text = if (PersonalReminders.file(this, slot()) != null) "A generated reminder is active for this trigger." else "Original reminder is active."
     }
@@ -115,30 +134,70 @@ class ReminderStudioActivity : Activity() {
     private fun generateClip(seconds: Int) {
         val key = slot(); val title = name.text.toString().trim(); val quote = message.text.toString().trim()
         val imageUri = photo; val voice = speak.isChecked
+        val motionStyle = motion.selectedItemPosition; val accentStyle = accent.selectedItemPosition
         if (title.isBlank() || quote.isBlank()) { status.text = "Enter a character name and message."; return }
         if (imageUri == null && key !in presets) { status.text = "Choose a character image first."; return }
         generate.isEnabled = false; cancelled.set(false); status.text = "Generating video…"
         val output = File.createTempFile("personal-reminder", ".mp4", filesDir)
         Thread {
+            val wav = File.createTempFile("reminder-voice", ".wav", cacheDir)
+            val mux = File.createTempFile("reminder-mux", ".mp4", filesDir)
             try {
+                var audioReady = false
+                var embedded = false
+                var actualSeconds = seconds
+                if (voice) {
+                    try {
+                        runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "Preparing spoken message…" }
+                        synthesize(quote, wav)
+                        val duration = ReminderAudio.durationSeconds(wav)
+                        require(duration <= 19.3) { "Spoken message exceeds 20 seconds." }
+                        actualSeconds = maxOf(seconds, ceil(duration + .7).toInt())
+                        audioReady = true
+                    } catch (_: Exception) { check(!cancelled.get()) { "Generation cancelled." } }
+                }
                 val image = loadImage(imageUri, key)
                 try {
-                    ReminderVideoEncoder.generate(image, title, quote, seconds, output, cancelled) { p ->
+                    ReminderVideoEncoder.generate(image, title, quote, actualSeconds, motionStyle, accents[accentStyle], output, cancelled) { p ->
                         if (p % 10 == 0) runOnUiThread { if (!isFinishing && !isDestroyed) status.text = "Generating video… $p%" }
                     }
                 } finally { image.recycle() }
+                if (audioReady) {
+                    try {
+                        ReminderAudio.combine(output, wav, mux, cancelled)
+                        check(mux.renameTo(output)) { "Could not save the audio track." }
+                        embedded = true
+                    } catch (_: Exception) { check(!cancelled.get()) { "Generation cancelled." } }
+                }
+                val hasAudio = embedded
                 runOnUiThread {
                     if (isFinishing || isDestroyed) { output.delete(); return@runOnUiThread }
-                    generate.isEnabled = true; status.text = "Preview ready."
-                    preview(output, key, title, quote, voice)
+                    generate.isEnabled = true
+                    status.text = if (voice && !hasAudio) "Preview ready. Voice will be attempted during playback." else "Preview ready."
+                    preview(output, key, title, quote, voice, hasAudio, motionStyle, accentStyle)
                 }
             } catch (error: Exception) {
                 output.delete()
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) { generate.isEnabled = true; status.text = "Could not generate: ${error.message ?: "encoder error"}" }
                 }
-            }
+            } finally { wav.delete(); mux.delete() }
         }.apply { name = "StudyGuard-Reminder-Encoder"; isDaemon = true; start() }
+    }
+
+    private fun synthesize(text: String, destination: File) {
+        val engine = tts ?: error("Speech engine unavailable.")
+        check(ttsReady) { "Speech engine is not ready." }
+        val done = CountDownLatch(1)
+        val failed = AtomicBoolean(false)
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { done.countDown() }
+            @Deprecated("Legacy speech callback")
+            override fun onError(id: String?) { failed.set(true); done.countDown() }
+        })
+        check(engine.synthesizeToFile(text, Bundle(), destination, "studyguard-reminder") == TextToSpeech.SUCCESS) { "Speech synthesis failed." }
+        check(done.await(45, TimeUnit.SECONDS) && !failed.get() && destination.length() > 44) { "Speech synthesis failed." }
     }
 
     private fun draftMessage() {
@@ -171,18 +230,18 @@ class ReminderStudioActivity : Activity() {
             }.show()
     }
 
-    private fun preview(output: File, key: String, title: String, quote: String, voice: Boolean) {
+    private fun preview(output: File, key: String, title: String, quote: String, voice: Boolean, embedded: Boolean, motionStyle: Int, accentStyle: Int) {
         val video = VideoView(this)
         val dialog = AlertDialog.Builder(this).setTitle("Preview reminder").setView(video)
             .setNegativeButton("Discard") { _, _ -> video.stopPlayback(); output.delete() }
             .setPositiveButton("Use this video") { _, _ ->
                 video.stopPlayback()
-                try { PersonalReminders.save(this, key, output, title, quote, voice); status.text = "Personal reminder saved for this trigger." }
+                try { PersonalReminders.save(this, key, output, title, quote, voice && !embedded, embedded, motionStyle, accentStyle); status.text = "Personal reminder saved for this trigger." }
                 catch (e: Exception) { output.delete(); status.text = e.message ?: "Could not save video." }
             }.create()
         dialog.setOnCancelListener { video.stopPlayback(); output.delete() }
         dialog.show()
         video.setVideoURI(Uri.fromFile(output)); video.setOnPreparedListener { it.isLooping = true; video.start() }
     }
-    override fun onDestroy() { cancelled.set(true); super.onDestroy() }
+    override fun onDestroy() { cancelled.set(true); tts?.stop(); tts?.shutdown(); super.onDestroy() }
 }
