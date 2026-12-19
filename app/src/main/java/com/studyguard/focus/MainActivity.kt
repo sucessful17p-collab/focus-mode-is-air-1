@@ -127,8 +127,11 @@ class MainActivity : Activity() {
     }
     private fun showParentCallRequest(intent: Intent) {
         val id = intent.getStringExtra(ParentVideoCalls.EXTRA_CALL_ID) ?: return
+        val decline = intent.getBooleanExtra(ParentVideoCalls.EXTRA_DECLINE, false)
         intent.removeExtra(ParentVideoCalls.EXTRA_CALL_ID)
+        intent.removeExtra(ParentVideoCalls.EXTRA_DECLINE)
         if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) return
+        if (decline) { answerParentCall(id, false); return }
         AlertDialog.Builder(this).setTitle("Parent video call")
             .setMessage("Your paired parent requested a video call. Join opens the call screen, where you choose whether to share your camera and microphone.")
             .setNegativeButton("Decline") { _, _ -> answerParentCall(id, false) }
