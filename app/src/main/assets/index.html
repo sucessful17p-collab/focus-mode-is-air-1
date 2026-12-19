@@ -94,4 +94,13 @@ if(window.Android&&Android.getParentControlSettings&&Android.setParentAppSharing
   document.getElementById('parentControlEnabled').closest('label').after(sharingLabel);
   sharing.addEventListener('change',()=>Android.setParentAppSharing(sharing.checked));
 }
+if(window.Android&&Android.getParentControlSettings&&Android.setParentAutoAnswer){
+  const settings=JSON.parse(Android.getParentControlSettings());
+  const label=document.createElement('label');label.className='consent';
+  const check=document.createElement('input');check.type='checkbox';check.checked=!!settings.auto_answer;
+  const text=document.createElement('span');text.textContent='Automatically answer paired parent video calls while this phone is unlocked. This opens the visible call screen and shares camera and microphone. You can leave at any time.';
+  label.append(check,text);document.getElementById('parentControlEnabled').closest('label').after(label);
+  window.updateParentAutoAnswer=enabled=>{check.checked=!!enabled};
+  check.addEventListener('change',()=>{const enabled=check.checked;check.checked=false;Android.setParentAutoAnswer(enabled)});
+}
 </script></body></html>

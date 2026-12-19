@@ -91,6 +91,7 @@ object ParentControlClient {
             .put("base_url", prefs.getString("base_url", "").orEmpty())
             .put("device_label", prefs.getString("device_label", "Student phone").orEmpty())
             .put("share_current_app", prefs.getBoolean("share_current_app", false))
+            .put("auto_answer", prefs.getBoolean("auto_answer", false))
             .put("paired", readToken(context) != null)
     }
 
@@ -110,7 +111,8 @@ object ParentControlClient {
         val token = readToken(context)
         val base = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("base_url", "").orEmpty()
         if (token != null && base.isNotBlank()) try { request(validateBaseUrl(base), "/api/student/link", "DELETE", null, token, 7000) } catch (_: Exception) { }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN_KEY).putBoolean("enabled", false).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN_KEY).putBoolean("enabled", false).putBoolean("auto_answer", false).apply()
+        ParentVideoCalls.notifyRequest(context, null)
     }
 
     data class PollResult(val commands: List<JSONObject>, val callId: String?)

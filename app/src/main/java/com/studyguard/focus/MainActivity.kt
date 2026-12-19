@@ -128,22 +128,28 @@ class MainActivity : Activity() {
     private fun showParentCallRequest(intent: Intent) {
         val id = intent.getStringExtra(ParentVideoCalls.EXTRA_CALL_ID) ?: return
         val decline = intent.getBooleanExtra(ParentVideoCalls.EXTRA_DECLINE, false)
+        val auto = intent.getBooleanExtra(ParentVideoCalls.EXTRA_AUTO, false)
         intent.removeExtra(ParentVideoCalls.EXTRA_CALL_ID)
         intent.removeExtra(ParentVideoCalls.EXTRA_DECLINE)
+        intent.removeExtra(ParentVideoCalls.EXTRA_AUTO)
         if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) return
         if (decline) { answerParentCall(id, false); return }
+        if (auto && ParentVideoCalls.canAutoAnswer(this)) { answerParentCall(id, true, true); return }
         AlertDialog.Builder(this).setTitle("Parent video call")
             .setMessage("Your paired parent requested a video call. Join opens the call screen, where you choose whether to share your camera and microphone.")
             .setNegativeButton("Decline") { _, _ -> answerParentCall(id, false) }
             .setNeutralButton("Later", null)
             .setPositiveButton("Join") { _, _ -> answerParentCall(id, true) }.show()
     }
-    private fun answerParentCall(id: String, join: Boolean) {
+    private fun answerParentCall(id: String, join: Boolean, auto: Boolean = false) {
         Thread {
             try {
                 val url = ParentControlClient.answerCall(this, id, join)
                 if (url != null) runOnUiThread {
-                    startActivity(Intent(this, ParentCallActivity::class.java).putExtra(ParentCallActivity.EXTRA_URL, url))
+                    ParentVideoCalls.notifyRequest(this, null)
+                    val automatic = auto && ParentVideoCalls.canAutoAnswer(this)
+                    startActivity(Intent(this, ParentCallActivity::class.java).putExtra(ParentCallActivity.EXTRA_URL, url)
+                        .putExtra(ParentCallActivity.EXTRA_AUTO_JOIN, automatic))
                 }
             } catch (error: Exception) {
                 runOnUiThread { Toast.makeText(this, error.message ?: "Call request expired.", Toast.LENGTH_LONG).show() }
@@ -297,6 +303,24 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
+        @JavascriptInterface fun setParentAutoAnswer(enabled: Boolean) = runOnUiThread {
+            val prefs = getSharedPreferences("parent_control", MODE_PRIVATE)
+            if (!enabled) {
+                prefs.edit().putBoolean("auto_answer", false).apply()
+                updateAutoAnswerUi(false)
+            } else {
+                AlertDialog.Builder(this@MainActivity).setTitle("Enable automatic video calls?")
+                    .setMessage("When your paired parent calls, StudyGuard may open the visible call screen and share your camera and microphone automatically while the phone is unlocked. You can turn this off here or leave the call at any time.")
+                    .setNegativeButton("Cancel") { _, _ -> updateAutoAnswerUi(false) }
+                    .setOnCancelListener { updateAutoAnswerUi(false) }
+                    .setPositiveButton("Enable") { _, _ ->
+                        val missing = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }.toTypedArray()
+                        if (missing.isEmpty()) { prefs.edit().putBoolean("auto_answer", true).apply(); updateAutoAnswerUi(true) }
+                        else requestPermissions(missing, 4824)
+                    }.show()
+            }
+        }
             .put("service_enabled", isFocusServiceEnabled()).toString()
         @JavascriptInterface fun openPendingParentCall() = runOnUiThread {
             val id = getSharedPreferences("parent_control", MODE_PRIVATE).getString("pending_call_id", null)
@@ -456,6 +480,10 @@ class MainActivity : Activity() {
                 catch (_: Exception) { Toast.makeText(this@MainActivity, "Could not open the selected study video", Toast.LENGTH_SHORT).show() }
             }
         }
+    }
+
+    private fun updateAutoAnswerUi(enabled: Boolean) {
+        if (::web.isInitialized) web.evaluateJavascript("window.updateParentAutoAnswer && window.updateParentAutoAnswer($enabled)", null)
     }
     private fun speakReminder(text: String) {
         if (!speechReady) { pendingSpeech = text; return }
@@ -940,6 +968,14 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result callback used for broad Android compatibility")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4824) {
+            val allowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            getSharedPreferences("parent_control", MODE_PRIVATE).edit().putBoolean("auto_answer", allowed).apply()
+            updateAutoAnswerUi(allowed)
+            if (!allowed) Toast.makeText(this, "Camera and microphone permissions are needed for auto-answer.", Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == recordPermissionRequest) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
             else Toast.makeText(this, "Microphone permission is needed to record a voice note.", Toast.LENGTH_LONG).show()

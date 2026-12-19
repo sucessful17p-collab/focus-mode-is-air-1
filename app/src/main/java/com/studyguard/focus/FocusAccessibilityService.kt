@@ -708,6 +708,7 @@ class FocusAccessibilityService : AccessibilityService() {
                     ParentControlClient.flushStops(this)
                     val result = ParentControlClient.poll(this)
                     ParentVideoCalls.notifyRequest(this, result.callId)
+                    handler.post { ParentVideoCalls.tryAutoAnswer(this, result.callId) }
                     result.commands.forEach { command ->
                         val accepted = applyParentFocusCommand(command)
                         val id = command.optString("id")

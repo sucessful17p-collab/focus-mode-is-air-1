@@ -14,11 +14,12 @@ import android.webkit.WebViewClient
 
 /** Displays the paired server's call page and asks for Android media permissions on join. */
 class ParentCallActivity : Activity() {
-    companion object { const val EXTRA_URL = "parent_call_url"; private const val MEDIA_REQUEST = 4823 }
+    companion object { const val EXTRA_URL = "parent_call_url"; const val EXTRA_AUTO_JOIN = "parent_auto_join"; private const val MEDIA_REQUEST = 4823 }
     private lateinit var web: WebView
     private lateinit var origin: Uri
     private var pending: PermissionRequest? = null
     private var requested = emptyArray<String>()
+    private var autoJoinAttempted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +33,14 @@ class ParentCallActivity : Activity() {
         web.settings.allowContentAccess = false
         web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                if (!autoJoinAttempted && intent.getBooleanExtra(EXTRA_AUTO_JOIN, false) &&
+                    ParentVideoCalls.canAutoAnswer(this@ParentCallActivity) && sameOrigin(Uri.parse(url)) && Uri.parse(url).path == "/parent/call.html") {
+                    autoJoinAttempted = true
+                    view.evaluateJavascript("document.getElementById('join')?.click()", null)
+                }
+            }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !sameOrigin(request.url) || request.url.path != "/parent/call.html"
             @Deprecated("Legacy navigation")
             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !sameOrigin(Uri.parse(url)) || Uri.parse(url).path != "/parent/call.html"
