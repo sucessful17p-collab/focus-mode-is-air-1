@@ -56,7 +56,17 @@ function createStudentCard(student) {
     try { await api(`/parent/students/${encodeURIComponent(student.id)}`, { method: 'DELETE' }); message('Student unlinked.'); refreshStudents(); }
     catch (error) { message(error.message, true); }
   });
-  form.append(taskLabel, timeLabel, strictLabel, start, unlink); card.append(form); return card;
+  const call = document.createElement('button'); call.className = 'secondary'; call.textContent = 'Request video call';
+  call.addEventListener('click', async () => {
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) { message('Allow popups to open the call page.', true); return; }
+    try {
+      const result = await api(`/parent/students/${encodeURIComponent(student.id)}/calls`, { method: 'POST', body: '{}' });
+      tab.location.href = `/parent/call.html#${new URLSearchParams({ id: result.id, ticket: result.token, role: 'parent' })}`;
+      message('Video call requested. The student can join or decline on their phone.');
+    } catch (error) { tab.close(); message(error.message, true); }
+  });
+  form.append(taskLabel, timeLabel, strictLabel, start, call, unlink); card.append(form); return card;
 }
 async function refreshStudents() {
   try { const result = await api('/parent/students'); const list = $('students'); list.replaceChildren(); if (!result.students.length) { const empty = document.createElement('p'); empty.textContent = 'No student phones linked yet. Generate a code, then have the student approve it in StudyGuard.'; list.append(empty); } else result.students.forEach(student => list.append(createStudentCard(student))); }

@@ -694,7 +694,10 @@ class FocusAccessibilityService : AccessibilityService() {
         parentControlPollTask?.let { handler.removeCallbacks(it) }
         parentControlPollTask = null
         val settings = try { ParentControlClient.settings(this) } catch (_: Exception) { return }
-        if (!settings.optBoolean("enabled", false) || !settings.optBoolean("paired", false)) return
+        if (!settings.optBoolean("enabled", false) || !settings.optBoolean("paired", false)) {
+            ParentVideoCalls.notifyRequest(this, null)
+            return
+        }
         val task = Runnable {
             parentControlPollTask = null
             if (parentControlPollInFlight) { scheduleParentControlPoll(15_000L); return@Runnable }
@@ -702,8 +705,9 @@ class FocusAccessibilityService : AccessibilityService() {
             Thread {
                 try {
                     ParentControlClient.flushStops(this)
-                    val commands = ParentControlClient.poll(this)
-                    commands.forEach { command ->
+                    val result = ParentControlClient.poll(this)
+                    ParentVideoCalls.notifyRequest(this, result.callId)
+                    result.commands.forEach { command ->
                         val accepted = applyParentFocusCommand(command)
                         val id = command.optString("id")
                         if (id.matches(Regex("[0-9a-fA-F-]{36}"))) ParentControlClient.acknowledge(this, id, accepted)

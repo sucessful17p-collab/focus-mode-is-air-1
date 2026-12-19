@@ -113,13 +113,28 @@ object ParentControlClient {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN_KEY).putBoolean("enabled", false).apply()
     }
 
-    fun poll(context: Context): List<JSONObject> {
-        if (!context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)) return emptyList()
-        val token = readToken(context) ?: return emptyList()
+    data class PollResult(val commands: List<JSONObject>, val callId: String?)
+    fun poll(context: Context): PollResult {
+        if (!context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)) return PollResult(emptyList(), null)
+        val token = readToken(context) ?: return PollResult(emptyList(), null)
         val base = validateBaseUrl(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("base_url", "").orEmpty())
         val response = request(base, "/api/student/commands", "GET", null, token, 7000)
-        val array = response.optJSONArray("commands") ?: return emptyList()
-        return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+        val array = response.optJSONArray("commands") ?: JSONArray()
+        return PollResult((0 until array.length()).mapNotNull { array.optJSONObject(it) }, response.optString("call_id").takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) })
+    }
+
+    fun answerCall(context: Context, id: String, join: Boolean): String? {
+        require(id.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid call request." }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        require(prefs.getBoolean("enabled", false)) { "Parent mode is off." }
+        val token = readToken(context) ?: error("Phone is not paired.")
+        val base = validateBaseUrl(prefs.getString("base_url", "").orEmpty())
+        val response = request(base, "/api/student/calls/$id/${if (join) "join" else "decline"}", "POST", JSONObject(), token, 12000)
+        return if (join) {
+            val ticket = response.optString("token")
+            require(ticket.matches(Regex("[A-Za-z0-9_-]{40,}"))) { "Invalid call ticket." }
+            "$base/parent/call.html#id=$id&ticket=$ticket&role=student"
+        } else null
     }
 
     fun acknowledge(context: Context, commandId: String, accepted: Boolean) {

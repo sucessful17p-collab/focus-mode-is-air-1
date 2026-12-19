@@ -19,7 +19,7 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], connectSrc: ["'self'"], imgSrc: ["'self'", 'data:'], objectSrc: ["'none'"], baseUri: ["'self'"], frameAncestors: ["'none'"] } } }));
-app.use(express.json({ limit: '12kb', strict: true }));
+app.use(express.json({ limit: '64kb', strict: true }));
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
   if (process.env.NODE_ENV === 'production' && (req.get('x-forwarded-proto') || '').split(',')[0].trim() !== 'https') return res.status(400).json({ error: 'HTTPS is required.' });
@@ -55,8 +55,21 @@ ALTER TABLE students ADD COLUMN IF NOT EXISTS current_app_updated_at TIMESTAMPTZ
 ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS strict_mode BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
 ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS end_reason TEXT;
+CREATE TABLE IF NOT EXISTS video_calls (
+  id UUID PRIMARY KEY, parent_id UUID NOT NULL REFERENCES parent_users(id), student_id UUID NOT NULL REFERENCES students(id),
+  parent_token_hash TEXT NOT NULL, student_token_hash TEXT, status TEXT NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','joined','declined','ended')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL, ended_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS video_signals (
+  id BIGSERIAL PRIMARY KEY, call_id UUID NOT NULL REFERENCES video_calls(id) ON DELETE CASCADE,
+  recipient TEXT NOT NULL CHECK(recipient IN ('parent','student')), payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS video_signals_call_idx ON video_signals(call_id, recipient, id);
 `;
 await pool.query(schema);
+const pruneCalls = () => pool.query("DELETE FROM video_calls WHERE expires_at < now() - interval '1 hour'").catch(error => console.error('Call cleanup failed:', error.message));
+await pruneCalls();
+setInterval(pruneCalls, 60 * 60_000).unref();
 
 const apiLimit = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false });
 const authLimit = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many attempts. Wait a few minutes and try again.' } });
@@ -179,6 +192,80 @@ app.post('/api/parent/students/:studentId/commands', auth('parent'), async (req,
   } catch (error) { next(error); }
 });
 
+app.post('/api/parent/students/:studentId/calls', auth('parent'), async (req, res, next) => {
+  try {
+    const studentId = req.params.studentId;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(studentId)) return res.status(400).json({ error: 'Invalid student.' });
+    const linked = await pool.query('SELECT 1 FROM parent_student_links WHERE parent_id=$1 AND student_id=$2 AND revoked_at IS NULL', [req.actorId, studentId]);
+    if (!linked.rowCount) return res.status(404).json({ error: 'Student is not linked.' });
+    const id = uuid(), token = crypto.randomBytes(32).toString('base64url');
+    await pool.query("UPDATE video_calls SET status='ended',ended_at=now() WHERE student_id=$1 AND parent_id=$2 AND status IN ('requested','joined')", [studentId, req.actorId]);
+    await pool.query("INSERT INTO video_calls(id,parent_id,student_id,parent_token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '5 minutes')", [id, req.actorId, studentId, tokenHash(token)]);
+    res.status(201).json({ id, token });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/student/calls/:id/:action', auth('student'), async (req, res, next) => {
+  try {
+    const { id, action } = req.params;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || !['join','decline'].includes(action)) return res.status(400).json({ error: 'Invalid call.' });
+    const token = crypto.randomBytes(32).toString('base64url');
+    const result = action === 'join'
+      ? await pool.query("UPDATE video_calls SET status='joined',student_token_hash=$3,expires_at=now()+interval '30 minutes' WHERE id=$1 AND student_id=$2 AND status='requested' AND expires_at>now()", [id, req.actorId, tokenHash(token)])
+      : await pool.query("UPDATE video_calls SET status='declined',ended_at=now() WHERE id=$1 AND student_id=$2 AND status='requested' AND expires_at>now()", [id, req.actorId]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Call request expired or already answered.' });
+    res.json(action === 'join' ? { token } : { declined: true });
+  } catch (error) { next(error); }
+});
+
+const callAuth = async (req, res, next) => {
+  try {
+    const id = req.params.id, token = /^Bearer ([A-Za-z0-9_-]{40,})$/.exec(req.get('authorization') || '')?.[1];
+    if (!token || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return res.status(401).json({ error: 'Invalid call ticket.' });
+    const hash = tokenHash(token);
+    const { rows } = await pool.query(`SELECT c.parent_token_hash,c.student_token_hash,c.status,c.expires_at FROM video_calls c
+      JOIN parent_student_links l ON l.parent_id=c.parent_id AND l.student_id=c.student_id AND l.revoked_at IS NULL WHERE c.id=$1`, [id]);
+    const call = rows[0];
+    if (!call || (hash !== call.parent_token_hash && hash !== call.student_token_hash)) return res.status(401).json({ error: 'Invalid call ticket.' });
+    req.callRole = hash === call.parent_token_hash ? 'parent' : 'student';
+    req.call = call;
+    next();
+  } catch (error) { next(error); }
+};
+app.get('/api/calls/:id/config', callAuth, (req, res) => {
+  if (['ended','declined'].includes(req.call.status) || new Date(req.call.expires_at) <= new Date()) return res.status(409).json({ error: 'Call expired.' });
+  const iceServers = [{ urls: process.env.STUN_URL || 'stun:stun.l.google.com:19302' }];
+  if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_PASSWORD) {
+    iceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME, credential: process.env.TURN_PASSWORD });
+  }
+  res.json({ iceServers });
+});
+app.get('/api/calls/:id/signals', callAuth, async (req, res, next) => {
+  try {
+    if (['ended','declined'].includes(req.call.status) || new Date(req.call.expires_at) <= new Date()) return res.json({ status: req.call.status === 'declined' ? 'declined' : 'ended', signals: [] });
+    const after = String(req.query.after || '0');
+    if (!/^\d{1,18}$/.test(after)) return res.status(400).json({ error: 'Invalid cursor.' });
+    const { rows } = await pool.query('SELECT id,payload FROM video_signals WHERE call_id=$1 AND recipient=$2 AND id>$3 ORDER BY id LIMIT 100', [req.params.id, req.callRole, after]);
+    res.json({ status: req.call.status, signals: rows });
+  } catch (error) { next(error); }
+});
+app.post('/api/calls/:id/signals', callAuth, async (req, res, next) => {
+  try {
+    if (!['requested','joined'].includes(req.call.status) || new Date(req.call.expires_at) <= new Date()) return res.status(409).json({ error: 'Call ended.' });
+    const payload = req.body;
+    if (!payload || !['offer','answer','ice'].includes(payload.type) || JSON.stringify(payload).length > 48_000) return res.status(400).json({ error: 'Invalid signal.' });
+    await pool.query('INSERT INTO video_signals(call_id,recipient,payload) VALUES($1,$2,$3)', [req.params.id, req.callRole === 'parent' ? 'student' : 'parent', payload]);
+    res.status(204).end();
+  } catch (error) { next(error); }
+});
+app.post('/api/calls/:id/end', callAuth, async (req, res, next) => {
+  try {
+    await pool.query("UPDATE video_calls SET status='ended',ended_at=now() WHERE id=$1 AND status IN ('requested','joined')", [req.params.id]);
+    await pool.query('DELETE FROM video_signals WHERE call_id=$1', [req.params.id]);
+    res.status(204).end();
+  } catch (error) { next(error); }
+});
+
 app.delete('/api/parent/students/:studentId', auth('parent'), async (req, res, next) => {
   const client = await pool.connect();
   try {
@@ -219,7 +306,8 @@ app.get('/api/student/commands', auth('student'), async (req, res, next) => {
     await pool.query('UPDATE students SET last_seen=now() WHERE id=$1', [req.actorId]);
     const { rows } = await pool.query(`SELECT id,command,minutes,task_label,strict_mode,created_at,expires_at FROM focus_commands
       WHERE student_id=$1 AND status='queued' AND expires_at>now() ORDER BY created_at LIMIT 5`, [req.actorId]);
-    res.json({ commands: rows.map(row => ({ id: row.id, command: row.command, minutes: row.minutes, strict_mode: row.strict_mode, task: row.task_label, created_at: row.created_at, expires_at: row.expires_at })) });
+    const calls = await pool.query("SELECT id FROM video_calls WHERE student_id=$1 AND status='requested' AND expires_at>now() ORDER BY created_at DESC LIMIT 1", [req.actorId]);
+    res.json({ call_id: calls.rows[0]?.id || null, commands: rows.map(row => ({ id: row.id, command: row.command, minutes: row.minutes, strict_mode: row.strict_mode, task: row.task_label, created_at: row.created_at, expires_at: row.expires_at })) });
   } catch (error) { next(error); }
 });
 

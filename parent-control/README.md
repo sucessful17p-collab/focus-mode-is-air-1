@@ -42,4 +42,10 @@ This is not a device-owner app. Android system unpin, force-stop, uninstall, dis
 
 The student can also enable **Share my current app name** in Parent-managed focus. It is off by default. While parent mode and the accessibility service are running, the phone sends the app display name with its status about every 15 seconds. The dashboard shows the latest name for up to 60 seconds after the last check-in. The database stores only the latest name, which is cleared when sharing is switched off and the next status arrives or the phone is unlinked. Screen text, messages, URLs, and app history are not sent by this feature.
 
+## Video calls
+
+From a linked student's card, select **Request video call**. The phone checks for requests while parent mode and the accessibility service are enabled. Allow StudyGuard notifications for alerts, or use **Open pending parent video call** in the app. The student can join, decline, or leave. Camera and microphone access is requested when joining the call screen.
+
+Calls use WebRTC. By default, connection discovery uses Google's public STUN server, which receives network address information. Set `STUN_URL` to use your own STUN server. Networks that need a relay also require `TURN_URL`, `TURN_USERNAME`, and `TURN_PASSWORD` for a TURN service. These credentials are provided to the two call participants, so use restricted, short-lived credentials where possible. The server temporarily stores connection signaling, which can include network addresses. Signals are deleted when a call ends, and expired calls are cleaned up periodically. Media is exchanged between the participants or through the configured TURN relay. Calls expire after 30 minutes and unanswered requests after 5 minutes.
+
 Protect the HTTPS service and database, back up PostgreSQL, and restrict access to trusted parent/student accounts. Do not expose Ollama on the internet as a substitute for this service.

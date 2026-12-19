@@ -96,9 +96,16 @@ class MainActivity : Activity() {
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         web.loadUrl("file:///android_asset/index.html")
+        showParentCallRequest(intent)
     }
     override fun onResume() {
         super.onResume()
+        val parent = getSharedPreferences("parent_control", MODE_PRIVATE)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && parent.getBoolean("enabled", false) &&
+            !parent.getBoolean("notification_prompted", false) && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            parent.edit().putBoolean("notification_prompted", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4822)
+        }
         getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_screen_active", false).putBoolean("main_activity_visible", true).apply()
         if (::web.isInitialized) {
             web.postDelayed({ syncWebState() }, 250)
@@ -111,11 +118,34 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        showParentCallRequest(intent)
         if (intent.getBooleanExtra(EXTRA_EMERGENCY_EXIT, false)) completeEmergencyExit()
         val topic = intent.getStringExtra(EXTRA_JEE_FOCUS_TOPIC)
         if (!topic.isNullOrBlank() && ::web.isInitialized) {
             web.post { web.evaluateJavascript("window.queueTopicFocus && window.queueTopicFocus(${JSONObject.quote(topic.take(80))})", null) }
         }
+    }
+    private fun showParentCallRequest(intent: Intent) {
+        val id = intent.getStringExtra(ParentVideoCalls.EXTRA_CALL_ID) ?: return
+        intent.removeExtra(ParentVideoCalls.EXTRA_CALL_ID)
+        if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) return
+        AlertDialog.Builder(this).setTitle("Parent video call")
+            .setMessage("Your paired parent requested a video call. Join opens the call screen, where you choose whether to share your camera and microphone.")
+            .setNegativeButton("Decline") { _, _ -> answerParentCall(id, false) }
+            .setNeutralButton("Later", null)
+            .setPositiveButton("Join") { _, _ -> answerParentCall(id, true) }.show()
+    }
+    private fun answerParentCall(id: String, join: Boolean) {
+        Thread {
+            try {
+                val url = ParentControlClient.answerCall(this, id, join)
+                if (url != null) runOnUiThread {
+                    startActivity(Intent(this, ParentCallActivity::class.java).putExtra(ParentCallActivity.EXTRA_URL, url))
+                }
+            } catch (error: Exception) {
+                runOnUiThread { Toast.makeText(this, error.message ?: "Call request expired.", Toast.LENGTH_LONG).show() }
+            }
+        }.apply { name = "StudyGuard-Answer-Call"; isDaemon = true; start() }
     }
     private fun completeEmergencyExit() {
         ParentControlClient.finishParentSession(this, true)
@@ -262,6 +292,11 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
             .put("service_enabled", isFocusServiceEnabled()).toString()
+        @JavascriptInterface fun openPendingParentCall() = runOnUiThread {
+            val id = getSharedPreferences("parent_control", MODE_PRIVATE).getString("pending_call_id", null)
+            if (id == null) Toast.makeText(this@MainActivity, "No pending parent call.", Toast.LENGTH_SHORT).show()
+            else showParentCallRequest(Intent().putExtra(ParentVideoCalls.EXTRA_CALL_ID, id))
+        }
         @JavascriptInterface fun setParentAppSharing(enabled: Boolean) {
             getSharedPreferences("parent_control", MODE_PRIVATE).edit().putBoolean("share_current_app", enabled).apply()
             sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
@@ -270,6 +305,12 @@ class MainActivity : Activity() {
             return try {
                 ParentControlClient.saveSettings(this@MainActivity, enabled, baseUrl, deviceLabel)
                 sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+                if (enabled && android.os.Build.VERSION.SDK_INT >= 33 &&
+                    !getSharedPreferences("parent_control", MODE_PRIVATE).getBoolean("notification_prompted", false) &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) runOnUiThread {
+                    getSharedPreferences("parent_control", MODE_PRIVATE).edit().putBoolean("notification_prompted", true).apply()
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4822)
+                }
                 if (enabled && !isFocusServiceEnabled()) runOnUiThread {
                     Toast.makeText(this@MainActivity, "Enable StudyGuard focus reminders so this phone can check for parent requests.", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

@@ -73,6 +73,13 @@ window.setStrictMode=function(enabled){
   }
   localStorage.setItem('strictMode',enabled?'1':'0');
 };
+if(window.Android&&Android.openPendingParentCall){
+  const callButton=document.createElement('button');callButton.className='open';callButton.textContent='Open pending parent video call';
+  callButton.onclick=()=>Android.openPendingParentCall();
+  document.getElementById('parentControlStatus').after(callButton);
+  const note=document.createElement('p');note.className='tiny';note.textContent='Parent video requests appear as notifications while parent mode and the accessibility service are on. Allow notifications to receive alerts. You can also check for a pending call here. Joining asks for camera and microphone access.';
+  callButton.after(note);
+}
 if(window.Android&&Android.getParentControlSettings&&Android.setParentAppSharing){
   const parentSettings=JSON.parse(Android.getParentControlSettings());
   const sharingLabel=document.createElement('label');sharingLabel.className='consent';
