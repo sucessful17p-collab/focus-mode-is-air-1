@@ -67,6 +67,11 @@ function pairWithParent(){if(!document.getElementById('parentControlEnabled').ch
 window.parentPairResult=(ok,message)=>{document.getElementById('parentControlStatus').textContent=message;document.getElementById('unlinkParent').hidden=!ok;if(ok)document.getElementById('parentPairCode').value=''};
 function unlinkParentControl(){if(window.Android&&Android.unlinkParentControl){Android.unlinkParentControl();document.getElementById('parentControlEnabled').checked=false;document.getElementById('unlinkParent').hidden=true;document.getElementById('parentControlStatus').textContent='Parent link removed.'}}
 loadParentControlSettings();
+if(window.Android&&Android.openReminderStudio){
+  const studio=document.createElement('button');studio.className='open';studio.textContent='Personalize and generate reminder videos';
+  studio.onclick=()=>Android.openReminderStudio();
+  document.getElementById('strictMode').closest('section').before(studio);
+}
 window.setStrictMode=function(enabled){
   if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){
     document.getElementById('strictMode').checked=true;return;

@@ -186,6 +186,9 @@ class MainActivity : Activity() {
         if (finishedSession) showSessionCelebration()
     }
     inner class Bridge {
+        @JavascriptInterface fun openReminderStudio() = runOnUiThread {
+            startActivity(Intent(this@MainActivity, ReminderStudioActivity::class.java))
+        }
         @JavascriptInterface fun openJeeDiagnosis() = runOnUiThread {
             startActivity(Intent(this@MainActivity, JeeDiagnosisActivity::class.java))
         }

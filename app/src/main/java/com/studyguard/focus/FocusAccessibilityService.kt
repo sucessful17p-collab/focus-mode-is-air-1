@@ -52,6 +52,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastReminder = ""
     private var lastShownAt = 0L
     private var currentWho: String? = null
+    private var personalReminderSpeaking = false
     private var expiryRunnable: Runnable? = null
     private var receiverRegistered = false
     private var pairAfterCurrentCard = false
@@ -1036,6 +1037,10 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun showCard(who: String) {
         if (card != null) return
+        if (who == "luffy" && PersonalReminders.file(this, "luffy") != null) {
+            showFullScreenReminderVideo("luffy_personal.mp4", "", "")
+            return
+        }
         if (who == "kanao") {
             showFullScreenReminderVideo(
                 "kanao_shorts.mp4",
@@ -1133,14 +1138,17 @@ class FocusAccessibilityService : AccessibilityService() {
             "kanao_shorts.mp4" -> "kanao"
             "shinobu_video.mp4" -> "shinobu"
             "other_app_reminder.mp4" -> "other_app"
+            "luffy_personal.mp4" -> "luffy"
             else -> "zoro"
         }
+        val personalFile = PersonalReminders.file(this, currentWho)
+        val personal = PersonalReminders.settings(this, currentWho)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
 
         val headline = TextView(this).apply {
-            text = heading
+            text = if (personalFile != null) "" else heading
             setTextColor(Color.WHITE)
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
@@ -1148,7 +1156,7 @@ class FocusAccessibilityService : AccessibilityService() {
             setPadding(24, 32, 24, 16)
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xCC080A10.toInt(), Color.TRANSPARENT))
         }
-        if (heading.isBlank()) headline.visibility = View.GONE
+        if (heading.isBlank() || personalFile != null) headline.visibility = View.GONE
         root.addView(headline, FrameLayout.LayoutParams(-1, 112, Gravity.TOP))
 
         val quote = TextView(this).apply {
@@ -1160,7 +1168,7 @@ class FocusAccessibilityService : AccessibilityService() {
             setPadding(28, 18, 28, 18)
             background = rounded(0xB8000000.toInt(), 20, 0x66FFFFFF)
         }
-        if (message.isBlank()) quote.visibility = View.GONE
+        if (message.isBlank() || personalFile != null) quote.visibility = View.GONE
         val quoteParams = FrameLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
             leftMargin = 24; rightMargin = 24
         }
@@ -1235,17 +1243,22 @@ class FocusAccessibilityService : AccessibilityService() {
             val timeout = Runnable { dismissCard() }
             cardTimeout = timeout
             handler.postDelayed(timeout, 120_000L)
-            val file = java.io.File(cacheDir, assetName)
-            if (!file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            val file = personalFile ?: java.io.File(cacheDir, assetName)
+            if (personalFile == null && !file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             video.setVideoURI(Uri.fromFile(file))
             video.setOnPreparedListener { player ->
                 if (android.os.Build.VERSION.SDK_INT >= 23) {
                     player.setVideoScalingMode(if (assetName == "other_app_reminder.mp4") MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
                 }
-                player.isLooping = assetName != "other_app_reminder.mp4"
+                player.isLooping = personalFile == null && assetName != "other_app_reminder.mp4"
+                if (personalFile != null && personal.optBoolean("speak", false)) {
+                    personalReminderSpeaking = true
+                    speak(personal.optString("message"))
+                }
                 video.start()
             }
-            if (assetName == "other_app_reminder.mp4") video.setOnCompletionListener { video.pause() }
+            if (personalFile != null) video.setOnCompletionListener { dismissCard() }
+            else if (assetName == "other_app_reminder.mp4") video.setOnCompletionListener { video.pause() }
             video.setOnErrorListener { _, _, _ -> true }
         } catch (_: Exception) {
             quote.text = if (assetName == "other_app_reminder.mp4") "This reminder clip could not be played. Return to your study session when you’re ready." else "You know that if you play, you play to win. Why distract yourself?\n\nThe video could not be played on this device."
@@ -1264,6 +1277,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val dismissed = currentWho
         card = null
         currentWho = null
+        if (personalReminderSpeaking) { speech?.stop(); pendingSpeech = null; personalReminderSpeaking = false }
         if (dismissed == "companion") {
             speech?.stop()
             companionLipTask?.let { handler.removeCallbacks(it) }; companionLipTask = null
