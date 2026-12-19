@@ -4,12 +4,22 @@ import helmet from 'helmet';
 import pg from 'pg';
 import { rateLimit } from 'express-rate-limit';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
+
+const localEnv = fileURLToPath(new URL('./.env', import.meta.url));
+if (existsSync(localEnv)) process.loadEnvFile(localEnv);
 
 const { Pool } = pg;
 const port = Number(process.env.PORT || 8080);
 const databaseUrl = process.env.DATABASE_URL;
 const sessionPepper = process.env.SESSION_PEPPER;
 const pairingSecret = process.env.PAIRING_HMAC_SECRET;
+const creatorPassword = process.env.CREATOR_ADMIN_PASSWORD || '';
+const creatorId = '00000000-0000-4000-8000-000000000001';
+const creatorEmail = 'creator-admin@studyguard.invalid';
+if (creatorPassword && (creatorPassword.length < 12 || creatorPassword.length > 200)) {
+  throw new Error('CREATOR_ADMIN_PASSWORD must contain 12–200 characters.');
+}
 if (!databaseUrl || !sessionPepper || sessionPepper.length < 32 || !pairingSecret || pairingSecret.length < 32) {
   throw new Error('Set DATABASE_URL, SESSION_PEPPER (32+ chars), and PAIRING_HMAC_SECRET (32+ chars).');
 }
@@ -77,6 +87,7 @@ const pollLimit = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'dra
 app.use('/api', apiLimit);
 app.use('/api/parent/register', authLimit);
 app.use('/api/parent/login', authLimit);
+app.use('/api/creator/login', authLimit);
 app.use('/api/student/pair', authLimit);
 app.use('/api/student/commands', pollLimit);
 
@@ -114,10 +125,32 @@ const passwordHash = async (password, salt) => new Promise((resolve, reject) => 
 const validEmail = (email) => typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const safeEqual = (a, b) => { const aa = Buffer.from(a, 'hex'); const bb = Buffer.from(b, 'hex'); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); };
 
+// The creator uses the same pairing and consent boundaries as a parent account.
+// Its ordinary parent password is random and unusable. The configured secret
+// is never stored in the database or sent to the browser.
+if (creatorPassword) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = await passwordHash(crypto.randomBytes(48).toString('hex'), salt);
+  await pool.query('INSERT INTO parent_users(id,email,password_salt,password_hash) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING', [creatorId, creatorEmail, salt, hash]);
+}
+// Restarting or rotating the configured password revokes creator sessions.
+await pool.query("DELETE FROM auth_sessions WHERE actor_type='parent' AND actor_id=$1", [creatorId]);
+app.post('/api/creator/login', async (req, res, next) => {
+  try {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!creatorPassword || password.length > 200) return res.status(401).json({ error: 'Creator login is unavailable or incorrect.' });
+    const digest = value => crypto.createHash('sha256').update(value).digest();
+    if (!crypto.timingSafeEqual(digest(password), digest(creatorPassword))) return res.status(401).json({ error: 'Creator login is unavailable or incorrect.' });
+    await issueSession('parent', creatorId, res, true);
+    res.json({ creator: true });
+  } catch (error) { next(error); }
+});
+
 app.post('/api/parent/register', async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+    if (email === creatorEmail) return res.status(400).json({ error: 'This account name is reserved.' });
     if (!validEmail(email) || password.length < 12 || password.length > 200) return res.status(400).json({ error: 'Enter a valid email and a password of 12–200 characters.' });
     const id = uuid(), salt = crypto.randomBytes(16).toString('hex'), hash = await passwordHash(password, salt);
     await pool.query('INSERT INTO parent_users(id,email,password_salt,password_hash) VALUES($1,$2,$3,$4)', [id, email, salt, hash]);
@@ -130,6 +163,7 @@ app.post('/api/parent/login', async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+    if (email === creatorEmail) return res.status(401).json({ error: 'Email or password is incorrect.' });
     const result = await pool.query('SELECT id,password_salt,password_hash FROM parent_users WHERE email=$1', [email]);
     if (!result.rowCount) return res.status(401).json({ error: 'Email or password is incorrect.' });
     const row = result.rows[0], candidate = await passwordHash(password, row.password_salt);
@@ -146,7 +180,7 @@ app.post('/api/parent/logout', auth('parent'), async (req, res, next) => {
   } catch (error) { next(error); }
 });
 app.get('/api/parent/me', auth('parent'), async (req, res, next) => {
-  try { const { rows } = await pool.query('SELECT email FROM parent_users WHERE id=$1', [req.actorId]); res.json({ email: rows[0]?.email || '' }); }
+  try { const { rows } = await pool.query('SELECT email FROM parent_users WHERE id=$1', [req.actorId]); res.json({ email: rows[0]?.email || '', creator: req.actorId === creatorId }); }
   catch (error) { next(error); }
 });
 

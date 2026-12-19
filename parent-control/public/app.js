@@ -10,13 +10,17 @@ async function api(path, options = {}) {
   return body;
 }
 function showAuth() { $('auth').hidden = false; $('dashboard').hidden = true; clearInterval(refreshTimer); }
-function showDashboard() { $('auth').hidden = true; $('dashboard').hidden = false; refreshStudents(); clearInterval(refreshTimer); refreshTimer = setInterval(refreshStudents, 15000); }
+async function showDashboard() { $('auth').hidden = true; $('dashboard').hidden = false; $('creatorBadge').hidden = true; $('pairCode').hidden = true; try { const me = await api('/parent/me'); $('creatorBadge').hidden = !me.creator; } catch { showAuth(); return; } refreshStudents(); clearInterval(refreshTimer); refreshTimer = setInterval(refreshStudents, 15000); }
 async function authenticate(path) {
   try { await api(path, { method: 'POST', body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value }) }); $('password').value = ''; showDashboard(); message('Signed in. Generate a one-time code to link a student phone.'); }
   catch (error) { message(error.message, true); }
 }
 $('register').addEventListener('click', () => authenticate('/parent/register'));
 $('login').addEventListener('click', () => authenticate('/parent/login'));
+$('creatorLogin').addEventListener('click', async () => {
+  try { await api('/creator/login', { method: 'POST', body: JSON.stringify({ password: $('creatorPassword').value }) }); $('creatorPassword').value = ''; showDashboard(); message('Creator admin signed in. Pair each device to manage it.'); }
+  catch (error) { message(error.message, true); }
+});
 $('makeCode').addEventListener('click', async () => {
   try { const result = await api('/parent/pair-codes', { method: 'POST', body: '{}' }); $('pairCode').textContent = `${result.code} · expires in 10 minutes`; $('pairCode').hidden = false; message('Give this code to the student to enter on their phone. The student must approve pairing there.'); }
   catch (error) { message(error.message, true); }

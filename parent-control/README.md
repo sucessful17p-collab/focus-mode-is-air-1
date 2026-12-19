@@ -11,6 +11,7 @@ This is a single-origin HTTPS web dashboard and API for parent opt-in pairing. I
    - `DATABASE_URL`: the database connection URL.
    - `SESSION_PEPPER`: independent random secret, at least 32 characters.
    - `PAIRING_HMAC_SECRET`: a second independent random secret, at least 32 characters.
+   - `CREATOR_ADMIN_PASSWORD`: optional private creator sign-in password, 12–200 characters. Set it in the host's environment settings. For local development, edit `parent-control/.env` in VS Code. This file is ignored by Git.
    - `NODE_ENV=production`.
    - `PORT`: set by many deployment hosts; defaults to `8080`.
 
@@ -49,3 +50,7 @@ From a linked student's card, select **Request video call**. The phone checks fo
 Calls use WebRTC. By default, connection discovery uses Google's public STUN server, which receives network address information. Set `STUN_URL` to use your own STUN server. Networks that need a relay also require `TURN_URL`, `TURN_USERNAME`, and `TURN_PASSWORD` for a TURN service. These credentials are provided to the two call participants, so use restricted, short-lived credentials where possible. The server temporarily stores connection signaling, which can include network addresses. Signals are deleted when a call ends, and expired calls are cleaned up periodically. Media is exchanged between the participants or through the configured TURN relay. Calls expire after 30 minutes and unanswered requests after 5 minutes.
 
 Protect the HTTPS service and database, back up PostgreSQL, and restrict access to trusted parent/student accounts. Do not expose Ollama on the internet as a substitute for this service.
+
+## Creator sign-in
+
+Use **Creator admin** on `/parent/` with the configured password. The creator account can generate pairing codes, request focus and view the current app name when the student has enabled sharing. Only devices that explicitly approve pairing appear. The creator password grants no access to unpaired installations. Change `CREATOR_ADMIN_PASSWORD` in the host environment or local `.env` and restart the service to rotate it. Restarting revokes creator sessions. Environment variables supplied by the host take precedence over `.env`. Never commit the password or put it in the APK.
