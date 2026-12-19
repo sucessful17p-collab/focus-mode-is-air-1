@@ -255,6 +255,10 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
             .put("service_enabled", isFocusServiceEnabled()).toString()
+        @JavascriptInterface fun setParentAppSharing(enabled: Boolean) {
+            getSharedPreferences("parent_control", MODE_PRIVATE).edit().putBoolean("share_current_app", enabled).apply()
+            sendBroadcast(Intent(FocusAccessibilityService.ACTION_SESSION_CHANGED).setPackage(packageName))
+        }
         @JavascriptInterface fun saveParentControlSettings(enabled: Boolean, baseUrl: String, deviceLabel: String): Boolean {
             return try {
                 ParentControlClient.saveSettings(this@MainActivity, enabled, baseUrl, deviceLabel)

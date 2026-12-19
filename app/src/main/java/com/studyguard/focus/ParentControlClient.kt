@@ -41,6 +41,7 @@ object ParentControlClient {
         return JSONObject().put("enabled", prefs.getBoolean("enabled", false))
             .put("base_url", prefs.getString("base_url", "").orEmpty())
             .put("device_label", prefs.getString("device_label", "Student phone").orEmpty())
+            .put("share_current_app", prefs.getBoolean("share_current_app", false))
             .put("paired", readToken(context) != null)
     }
 
@@ -78,11 +79,13 @@ object ParentControlClient {
         request(base, "/api/student/commands/${commandId}/ack", "POST", JSONObject().put("status", if (accepted) "accepted" else "rejected"), token, 7000)
     }
 
-    fun publishStatus(context: Context, active: Boolean, endsAt: Long) {
+    fun publishStatus(context: Context, active: Boolean, endsAt: Long, currentApp: String?) {
         val token = readToken(context) ?: return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false)) return
+        val sharedApp = if (prefs.getBoolean("share_current_app", false)) currentApp?.take(80) else null
         val body = JSONObject().put("focus_active", active).put("focus_ends_at", if (active) endsAt else JSONObject.NULL)
+            .put("current_app", sharedApp ?: JSONObject.NULL)
         request(validateBaseUrl(prefs.getString("base_url", "").orEmpty()), "/api/student/status", "POST", body, token, 7000)
     }
 

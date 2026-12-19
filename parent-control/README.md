@@ -38,4 +38,6 @@ The server creates its tables on startup. Parent accounts use email as a sign-in
 
 This is not a device-owner app. Android system unpin, force-stop, uninstall, disabling Accessibility, network loss, battery restrictions, or restarting the phone can stop delivery. There is no FCM push channel; the student AccessibilityService must be running for timely polling. The parent sees only the student's paired phone label, last check-in, focus-active state, and session end time. Focus command history is kept in PostgreSQL; use database retention/backup policies appropriate for your deployment.
 
+The student can also enable **Share my current app name** in Parent-managed focus. It is off by default. While parent mode and the accessibility service are running, the phone sends the app display name with its status about every 15 seconds. The dashboard shows the latest name for up to 60 seconds after the last check-in. The database stores only the latest name, which is cleared when sharing is switched off and the next status arrives or the phone is unlinked. Screen text, messages, URLs, and app history are not sent by this feature.
+
 Protect the HTTPS service and database, back up PostgreSQL, and restrict access to trusted parent/student accounts. Do not expose Ollama on the internet as a substitute for this service.

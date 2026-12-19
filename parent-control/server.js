@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS focus_commands (
 );
 CREATE INDEX IF NOT EXISTS focus_commands_pending_idx ON focus_commands(student_id, status, created_at);
 CREATE INDEX IF NOT EXISTS pairing_codes_expiry_idx ON pairing_codes(expires_at);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS current_app TEXT;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS current_app_updated_at TIMESTAMPTZ;
 `;
 await pool.query(schema);
 
@@ -152,10 +154,10 @@ app.post('/api/parent/pair-codes', auth('parent'), async (req, res, next) => {
 
 app.get('/api/parent/students', auth('parent'), async (req, res, next) => {
   try {
-    const { rows } = await pool.query(`SELECT s.id,s.device_label,s.created_at,s.last_seen,s.focus_active,s.focus_started_at,s.focus_ends_at
+    const { rows } = await pool.query(`SELECT s.id,s.device_label,s.created_at,s.last_seen,s.focus_active,s.focus_started_at,s.focus_ends_at,s.current_app,s.current_app_updated_at
       FROM students s JOIN parent_student_links l ON l.student_id=s.id
       WHERE l.parent_id=$1 AND l.revoked_at IS NULL AND s.unlinked_at IS NULL ORDER BY l.linked_at`, [req.actorId]);
-    res.json({ students: rows.map(row => ({ id: row.id, label: row.device_label, paired_at: row.created_at, last_seen: row.last_seen, focus_active: row.focus_active && row.focus_ends_at && new Date(row.focus_ends_at) > new Date(), focus_ends_at: row.focus_ends_at })) });
+    res.json({ students: rows.map(row => ({ id: row.id, label: row.device_label, paired_at: row.created_at, last_seen: row.last_seen, current_app: row.current_app_updated_at && Date.now() - new Date(row.current_app_updated_at).getTime() < 60_000 ? row.current_app : null, focus_active: row.focus_active && row.focus_ends_at && new Date(row.focus_ends_at) > new Date(), focus_ends_at: row.focus_ends_at })) });
   } catch (error) { next(error); }
 });
 
@@ -179,7 +181,7 @@ app.delete('/api/parent/students/:studentId', auth('parent'), async (req, res, n
     await client.query('BEGIN');
     const result = await client.query('UPDATE parent_student_links SET revoked_at=now() WHERE parent_id=$1 AND student_id=$2 AND revoked_at IS NULL', [req.actorId, req.params.studentId]);
     if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Student link not found.' }); }
-    await client.query('UPDATE students SET unlinked_at=now(),focus_active=false,focus_ends_at=NULL WHERE id=$1', [req.params.studentId]);
+    await client.query('UPDATE students SET unlinked_at=now(),focus_active=false,focus_ends_at=NULL,current_app=NULL WHERE id=$1', [req.params.studentId]);
     await client.query("UPDATE focus_commands SET status='expired' WHERE student_id=$1 AND status='queued'", [req.params.studentId]);
     await client.query("UPDATE auth_sessions SET expires_at=now() WHERE actor_type='student' AND actor_id=$1", [req.params.studentId]);
     await client.query('COMMIT');
@@ -233,14 +235,15 @@ app.post('/api/student/status', auth('student'), async (req, res, next) => {
     const endMillis = Number(req.body?.focus_ends_at);
     if (active && (!Number.isFinite(endMillis) || endMillis <= Date.now() || endMillis > Date.now() + 180 * 60_000)) return res.status(400).json({ error: 'Focus end time is invalid.' });
     const end = active ? new Date(endMillis) : null;
-    await pool.query(`UPDATE students SET last_seen=now(),focus_active=$2,focus_started_at=CASE WHEN $2 THEN COALESCE(focus_started_at,now()) ELSE NULL END,focus_ends_at=$3 WHERE id=$1`, [req.actorId, active, end]);
+    const currentApp = typeof req.body?.current_app === 'string' ? req.body.current_app.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) || null : null;
+    await pool.query(`UPDATE students SET last_seen=now(),focus_active=$2,focus_started_at=CASE WHEN $2 THEN COALESCE(focus_started_at,now()) ELSE NULL END,focus_ends_at=$3,current_app=$4,current_app_updated_at=now() WHERE id=$1`, [req.actorId, active, end, currentApp]);
     res.status(204).end();
   } catch (error) { next(error); }
 });
 
 app.delete('/api/student/link', auth('student'), async (req, res, next) => {
   try {
-    await pool.query('UPDATE students SET unlinked_at=now(),focus_active=false,focus_ends_at=NULL WHERE id=$1', [req.actorId]);
+    await pool.query('UPDATE students SET unlinked_at=now(),focus_active=false,focus_ends_at=NULL,current_app=NULL WHERE id=$1', [req.actorId]);
     await pool.query('UPDATE parent_student_links SET revoked_at=now() WHERE student_id=$1 AND revoked_at IS NULL', [req.actorId]);
     await pool.query('UPDATE auth_sessions SET expires_at=now() WHERE actor_type=\'student\' AND actor_id=$1', [req.actorId]);
     res.status(204).end();

@@ -706,7 +706,8 @@ class FocusAccessibilityService : AccessibilityService() {
                         if (id.matches(Regex("[0-9a-fA-F-]{36}"))) ParentControlClient.acknowledge(this, id, accepted)
                     }
                     val focus = getSharedPreferences("focus", MODE_PRIVATE)
-                    ParentControlClient.publishStatus(this, focus.getBoolean("monitoring", false), focus.getLong("session_ends_at", 0L))
+                    val currentApp = if (getSharedPreferences("parent_control", MODE_PRIVATE).getBoolean("share_current_app", false)) currentAppLabel() else null
+                    ParentControlClient.publishStatus(this, focus.getBoolean("monitoring", false), focus.getLong("session_ends_at", 0L), currentApp)
                 } catch (_: Exception) {
                     // The next poll retries; no server response can disable the student's local controls.
                 } finally {
@@ -719,6 +720,18 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         parentControlPollTask = task
         handler.postDelayed(task, delayMs)
+    }
+
+    private fun currentAppLabel(): String? {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (keyguard.isKeyguardLocked || !power.isInteractive) return null
+        val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null } ?: return null
+        if (pkg == launcherPackage || pkg == "com.android.systemui") return null
+        return try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString().trim().take(80).ifBlank { null }
+        } catch (_: Exception) { null }
     }
 
     private fun applyParentFocusCommand(command: JSONObject): Boolean {

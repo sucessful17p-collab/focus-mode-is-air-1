@@ -67,4 +67,13 @@ function pairWithParent(){if(!document.getElementById('parentControlEnabled').ch
 window.parentPairResult=(ok,message)=>{document.getElementById('parentControlStatus').textContent=message;document.getElementById('unlinkParent').hidden=!ok;if(ok)document.getElementById('parentPairCode').value=''};
 function unlinkParentControl(){if(window.Android&&Android.unlinkParentControl){Android.unlinkParentControl();document.getElementById('parentControlEnabled').checked=false;document.getElementById('unlinkParent').hidden=true;document.getElementById('parentControlStatus').textContent='Parent link removed.'}}
 loadParentControlSettings();
+if(window.Android&&Android.getParentControlSettings&&Android.setParentAppSharing){
+  const parentSettings=JSON.parse(Android.getParentControlSettings());
+  const sharingLabel=document.createElement('label');sharingLabel.className='consent';
+  const sharing=document.createElement('input');sharing.type='checkbox';sharing.checked=!!parentSettings.share_current_app;
+  const disclosure=document.createElement('span');disclosure.textContent='Share my current app name with my paired parent while parent mode is on. No messages, screen text, URLs, or app activity history are shared.';
+  sharingLabel.append(sharing,disclosure);
+  document.getElementById('parentControlEnabled').closest('label').after(sharingLabel);
+  sharing.addEventListener('change',()=>Android.setParentAppSharing(sharing.checked));
+}
 </script></body></html>

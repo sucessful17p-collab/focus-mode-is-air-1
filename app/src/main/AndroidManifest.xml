@@ -1,6 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
     <!-- HTTP is enabled only so the explicitly configured Ollama laptop can be reached on private Wi-Fi.
          OllamaLocal rejects every destination except RFC1918 IPv4 addresses on port 11434. -->
     <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="StudyGuard" android:usesCleartextTraffic="true">

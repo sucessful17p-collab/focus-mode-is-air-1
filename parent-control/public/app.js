@@ -28,6 +28,7 @@ function createStudentCard(student) {
   const badge = document.createElement('span'); badge.className = `badge${student.focus_active ? '' : ' off'}`; badge.textContent = student.focus_active ? `Focus until ${formatTime(student.focus_ends_at)}` : 'Focus off';
   head.append(name, badge); card.append(head);
   const seen = document.createElement('p'); seen.textContent = `Last connected: ${formatTime(student.last_seen)}`; card.append(seen);
+  const current = document.createElement('p'); current.textContent = `Current app: ${student.current_app || 'Not shared or unavailable'}`; card.append(current);
   const form = document.createElement('div'); form.className = 'commands';
   const taskLabel = document.createElement('label'); taskLabel.textContent = 'Study task';
   const task = document.createElement('input'); task.maxLength = 100; task.value = 'Study session'; taskLabel.append(task);
