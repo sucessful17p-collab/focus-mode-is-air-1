@@ -105,6 +105,7 @@ class FocusAccessibilityService : AccessibilityService() {
                     removeGuideViews()
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     if (prefs.getBoolean("monitoring", false)) {
+                        ParentControlClient.finishParentSession(this@FocusAccessibilityService, false)
                         recordInterruptedFocus(prefs.getLong("session_started_at", 0L), System.currentTimeMillis(), "screen_locked")
                         val edit = prefs.edit().putBoolean("pending_lock_reminder", true).putBoolean("monitoring", false).putBoolean("verified_required", false)
                             .putLong("session_ends_at", 0L).putLong("session_started_at", 0L).remove("verified_source_uri").remove("verified_source_type")
@@ -160,6 +161,7 @@ class FocusAccessibilityService : AccessibilityService() {
             companionPrefs.edit().putBoolean("welcome_pending", true).apply()
         }
         scheduleSessionExpiry()
+        ParentControlClient.flushStops(this)
         scheduleParentControlPoll()
         scheduleCompanionCheck()
         if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) showPendingLockReminder()
@@ -699,6 +701,7 @@ class FocusAccessibilityService : AccessibilityService() {
             parentControlPollInFlight = true
             Thread {
                 try {
+                    ParentControlClient.flushStops(this)
                     val commands = ParentControlClient.poll(this)
                     commands.forEach { command ->
                         val accepted = applyParentFocusCommand(command)
@@ -739,12 +742,18 @@ class FocusAccessibilityService : AccessibilityService() {
         val parentPrefs = getSharedPreferences("parent_control", MODE_PRIVATE)
         if (!parentPrefs.getBoolean("enabled", false) || !ParentControlClient.settings(this).optBoolean("paired", false)) return false
         val focus = getSharedPreferences("focus", MODE_PRIVATE)
-        if (focus.getBoolean("monitoring", false)) return false
+        val commandId = command.optString("id")
+        if (!commandId.matches(Regex("[0-9a-fA-F-]{36}"))) return false
+        if (focus.getBoolean("monitoring", false)) return focus.getString("parent_command_id", "") == commandId
         val minutes = command.optInt("minutes", 0)
         if (minutes !in 5..180) return false
         val startedAt = System.currentTimeMillis()
+        val strict = command.optBoolean("strict_mode", false)
+        val previousStrict = focus.getBoolean("strict_blocking", false)
         AttentionCoach.start(getSharedPreferences("attention", MODE_PRIVATE), startedAt, minutes, "parent")
         focus.edit().putBoolean("monitoring", true).putInt("session_minutes", minutes)
+            .putString("parent_command_id", commandId).putBoolean("parent_previous_strict", previousStrict)
+            .putBoolean("parent_strict", strict).putBoolean("strict_blocking", strict || previousStrict)
             .putLong("session_started_at", startedAt).putLong("session_ends_at", startedAt + minutes * 60_000L)
             .putBoolean("session_completion_pending", false).putBoolean("verified_required", false).apply()
         sendBroadcast(Intent(ACTION_SESSION_CHANGED).setPackage(packageName))
@@ -765,6 +774,7 @@ class FocusAccessibilityService : AccessibilityService() {
             val current = getSharedPreferences("focus", MODE_PRIVATE)
             if (current.getBoolean("monitoring", false) && current.getLong("session_ends_at", 0L) <= System.currentTimeMillis()) {
                 val endedAt = current.getLong("session_ends_at", System.currentTimeMillis())
+                ParentControlClient.finishParentSession(this, false)
                 closeTrackedApp(endedAt)
                 current.edit().putBoolean("monitoring", false)
                     .putLong("session_ends_at", 0L)
@@ -1286,6 +1296,7 @@ class FocusAccessibilityService : AccessibilityService() {
         speech?.stop()
         dismissCard()
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
+        ParentControlClient.finishParentSession(this, true)
         prefs.edit().putBoolean("monitoring", false).putBoolean("strict_blocking", false)
             .putBoolean("pending_lock_reminder", false).putBoolean("session_completion_pending", false)
             .putLong("session_ends_at", 0L).putLong("session_started_at", 0L)

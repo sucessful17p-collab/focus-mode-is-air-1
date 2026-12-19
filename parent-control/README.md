@@ -34,6 +34,8 @@ The server creates its tables on startup. Parent accounts use email as a sign-in
 3. The student must keep parent mode enabled and StudyGuard's accessibility service running. The service polls the HTTPS API roughly every 15 seconds. The parent dashboard can queue a 5–180 minute focus start; queued requests expire after 24 hours.
 4. The student can end a session or use StudyGuard's emergency exit, pause parent mode, or unlink. The parent cannot issue a remote stop or hide the student controls.
 
+For each request, the parent can select strict blocking. StudyGuard applies its existing strict blocking rules for that session and restores the previous setting afterward. If the student explicitly ends the parent session early, the dashboard shows the time of the stop. The phone retries the report when it can reconnect. This is a dashboard notice, with no push notification or email.
+
 ## Limitations
 
 This is not a device-owner app. Android system unpin, force-stop, uninstall, disabling Accessibility, network loss, battery restrictions, or restarting the phone can stop delivery. There is no FCM push channel; the student AccessibilityService must be running for timely polling. The parent sees only the student's paired phone label, last check-in, focus-active state, and session end time. Focus command history is kept in PostgreSQL; use database retention/backup policies appropriate for your deployment.

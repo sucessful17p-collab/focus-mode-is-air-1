@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
+import org.json.JSONArray
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -19,6 +21,53 @@ object ParentControlClient {
     private const val PREFS = "parent_control"
     private const val TOKEN_KEY = "student_token_enc"
     private const val ALIAS = "studyguard-parent-token-v1"
+    private val flushingStops = AtomicBoolean(false)
+
+    /** Call before clearing the focus state. Only explicit early exits are reported. */
+    @Synchronized fun finishParentSession(context: Context, stopped: Boolean) {
+        val focus = context.getSharedPreferences("focus", Context.MODE_PRIVATE)
+        val id = focus.getString("parent_command_id", "").orEmpty()
+        if (id.isBlank()) return
+        val now = System.currentTimeMillis()
+        val end = focus.getLong("session_ends_at", 0L)
+        if (stopped && focus.getBoolean("monitoring", false) && now < end) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val pending = try { JSONArray(prefs.getString("pending_stops", "[]")) } catch (_: Exception) { JSONArray() }
+            pending.put(JSONObject().put("id", id).put("ended_at", now))
+            prefs.edit().putString("pending_stops", pending.toString()).commit()
+        }
+        val previous = focus.getBoolean("parent_previous_strict", false)
+        focus.edit().putBoolean("strict_blocking", previous).remove("parent_command_id")
+            .remove("parent_previous_strict").remove("parent_strict").apply()
+        if (stopped) flushStops(context)
+    }
+
+    fun flushStops(context: Context) {
+        val app = context.applicationContext
+        if (!flushingStops.compareAndSet(false, true)) return
+        Thread {
+            try {
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val token = readToken(app) ?: return@Thread
+                val base = validateBaseUrl(prefs.getString("base_url", "").orEmpty())
+                val pending = try { JSONArray(prefs.getString("pending_stops", "[]")) } catch (_: Exception) { JSONArray() }
+                for (i in 0 until pending.length()) {
+                    val item = pending.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) continue
+                    try {
+                        request(base, "/api/student/commands/$id/end", "POST", JSONObject().put("ended_at", item.optLong("ended_at")), token, 7000)
+                        synchronized(ParentControlClient) {
+                            val latest = try { JSONArray(prefs.getString("pending_stops", "[]")) } catch (_: Exception) { JSONArray() }
+                            val remaining = JSONArray()
+                            for (j in 0 until latest.length()) if (latest.optJSONObject(j)?.optString("id") != id) remaining.put(latest.opt(j))
+                            prefs.edit().putString("pending_stops", remaining.toString()).commit()
+                        }
+                    } catch (_: Exception) { break }
+                }
+            } catch (_: Exception) { } finally { flushingStops.set(false) }
+        }.apply { name = "StudyGuard-Parent-Exit-Report"; isDaemon = true; start() }
+    }
 
     fun validateBaseUrl(raw: String): String {
         require(raw.length <= 300) { "Server URL is too long." }

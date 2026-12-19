@@ -67,6 +67,12 @@ function pairWithParent(){if(!document.getElementById('parentControlEnabled').ch
 window.parentPairResult=(ok,message)=>{document.getElementById('parentControlStatus').textContent=message;document.getElementById('unlinkParent').hidden=!ok;if(ok)document.getElementById('parentPairCode').value=''};
 function unlinkParentControl(){if(window.Android&&Android.unlinkParentControl){Android.unlinkParentControl();document.getElementById('parentControlEnabled').checked=false;document.getElementById('unlinkParent').hidden=true;document.getElementById('parentControlStatus').textContent='Parent link removed.'}}
 loadParentControlSettings();
+window.setStrictMode=function(enabled){
+  if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){
+    document.getElementById('strictMode').checked=true;return;
+  }
+  localStorage.setItem('strictMode',enabled?'1':'0');
+};
 if(window.Android&&Android.getParentControlSettings&&Android.setParentAppSharing){
   const parentSettings=JSON.parse(Android.getParentControlSettings());
   const sharingLabel=document.createElement('label');sharingLabel.className='consent';

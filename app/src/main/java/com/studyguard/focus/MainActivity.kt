@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private val soundActive = AtomicBoolean(false)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ParentControlClient.flushStops(this)
         speech = TextToSpeech(applicationContext) { status ->
             speechReady = status == TextToSpeech.SUCCESS
             pendingSpeech?.let { speakReminder(it) }
@@ -117,6 +118,7 @@ class MainActivity : Activity() {
         }
     }
     private fun completeEmergencyExit() {
+        ParentControlClient.finishParentSession(this, true)
         getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("monitoring", false)
             .putBoolean("strict_blocking", false).putBoolean("pending_lock_reminder", false)
             .putBoolean("session_completion_pending", false).putBoolean("verified_required", false).putLong("session_ends_at", 0L)
@@ -164,13 +166,18 @@ class MainActivity : Activity() {
         @JavascriptInterface fun recordPastNote(capsule: Boolean) = runOnUiThread { chooseNoteType(capsule) }
         @JavascriptInterface fun playPastNote() = runOnUiThread { playSavedNote() }
         @JavascriptInterface fun playTimeCapsule() = runOnUiThread { playSavedNote(true) }
-        @JavascriptInterface fun setStrictBlocking(enabled: Boolean) {
+        @JavascriptInterface fun setStrictBlocking(enabled: Boolean): Boolean {
+            if (!enabled && getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_strict", false)) {
+                runOnUiThread { Toast.makeText(this@MainActivity, "End the parent session to turn off its strict mode.", Toast.LENGTH_LONG).show() }
+                return false
+            }
             getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("strict_blocking", enabled).apply()
             runOnUiThread {
                 if (enabled && getSharedPreferences("focus", MODE_PRIVATE).getBoolean("monitoring", false)) try { startLockTask() } catch (_: Exception) { }
                 if (!enabled) try { stopLockTask() } catch (_: Exception) { }
                 Toast.makeText(this@MainActivity, if (enabled) "Strict blocking enabled for focus sessions" else "Strict blocking disabled", Toast.LENGTH_SHORT).show()
             }
+            return true
         }
         @JavascriptInterface fun setAnalytics(enabled: Boolean) {
             getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("analytics_enabled", enabled).apply()
@@ -308,6 +315,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                 if (!enabled) {
+                    ParentControlClient.finishParentSession(this@MainActivity, true)
                     val wasActive = prefs.getBoolean("monitoring", false)
                     val startedAt = prefs.getLong("session_started_at", 0L)
                     if (wasActive && startedAt > 0L) recordInterruptedSession(startedAt, System.currentTimeMillis(), "ended_early")
@@ -692,6 +700,7 @@ class MainActivity : Activity() {
         if (verifiedRequired != requireVerified) return false
 
         val duration = if (pending) focus.getInt("completed_session_minutes", 25) else focus.getInt("session_minutes", 25)
+        ParentControlClient.finishParentSession(this, false)
         focus.edit().putBoolean("monitoring", false).putLong("session_ends_at", 0L)
             .putLong("session_started_at", 0L).putBoolean("session_completion_pending", false)
             .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).putBoolean("verified_required", false)

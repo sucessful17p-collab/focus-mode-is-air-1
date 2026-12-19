@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let refreshTimer = 0;
+const focusDrafts = new Map();
 function message(text, error = false) { const box = $('notice'); box.textContent = text; box.className = `notice${error ? ' error' : ''}`; box.style.display = 'block'; }
 async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
@@ -29,15 +30,25 @@ function createStudentCard(student) {
   head.append(name, badge); card.append(head);
   const seen = document.createElement('p'); seen.textContent = `Last connected: ${formatTime(student.last_seen)}`; card.append(seen);
   const current = document.createElement('p'); current.textContent = `Current app: ${student.current_app || 'Not shared or unavailable'}`; card.append(current);
+  if (student.student_stopped_at) {
+    const stopped = document.createElement('p'); stopped.textContent = `Student ended a parent focus session early · ${formatTime(student.student_stopped_at)}`; card.append(stopped);
+  }
+  const draft = focusDrafts.get(student.id) || { task: 'Study session', minutes: 25, strict: true };
   const form = document.createElement('div'); form.className = 'commands';
   const taskLabel = document.createElement('label'); taskLabel.textContent = 'Study task';
-  const task = document.createElement('input'); task.maxLength = 100; task.value = 'Study session'; taskLabel.append(task);
+  const task = document.createElement('input'); task.maxLength = 100; task.value = draft.task; taskLabel.append(task);
   const timeLabel = document.createElement('label'); timeLabel.textContent = 'Duration';
   const minutes = document.createElement('select');
   [25, 45, 60, 90, 120, 180].forEach(n => { const option = document.createElement('option'); option.value = String(n); option.textContent = `${n} minutes`; minutes.append(option); }); timeLabel.append(minutes);
+  minutes.value = String(draft.minutes);
+  const strictLabel = document.createElement('label');
+  const strict = document.createElement('input'); strict.type = 'checkbox'; strict.checked = draft.strict;
+  strictLabel.append(strict, document.createTextNode(' Use strict blocking for this session'));
+  const saveDraft = () => focusDrafts.set(student.id, { task: task.value, minutes: Number(minutes.value), strict: strict.checked });
+  task.addEventListener('input', saveDraft); minutes.addEventListener('change', saveDraft); strict.addEventListener('change', saveDraft);
   const start = document.createElement('button'); start.textContent = 'Request focus'; start.disabled = student.focus_active;
   start.addEventListener('click', async () => {
-    try { await api(`/parent/students/${encodeURIComponent(student.id)}/commands`, { method: 'POST', body: JSON.stringify({ minutes: Number(minutes.value), task: task.value.trim() }) }); message('Focus request queued. The student phone must be online with StudyGuard and its reminder service enabled.'); refreshStudents(); }
+    try { await api(`/parent/students/${encodeURIComponent(student.id)}/commands`, { method: 'POST', body: JSON.stringify({ minutes: Number(minutes.value), task: task.value.trim(), strict_mode: strict.checked }) }); message('Focus request queued. The student phone must be online with StudyGuard and its reminder service enabled.'); refreshStudents(); }
     catch (error) { message(error.message, true); }
   });
   const unlink = document.createElement('button'); unlink.className = 'secondary'; unlink.textContent = 'Unlink'; unlink.addEventListener('click', async () => {
@@ -45,7 +56,7 @@ function createStudentCard(student) {
     try { await api(`/parent/students/${encodeURIComponent(student.id)}`, { method: 'DELETE' }); message('Student unlinked.'); refreshStudents(); }
     catch (error) { message(error.message, true); }
   });
-  form.append(taskLabel, timeLabel, start, unlink); card.append(form); return card;
+  form.append(taskLabel, timeLabel, strictLabel, start, unlink); card.append(form); return card;
 }
 async function refreshStudents() {
   try { const result = await api('/parent/students'); const list = $('students'); list.replaceChildren(); if (!result.students.length) { const empty = document.createElement('p'); empty.textContent = 'No student phones linked yet. Generate a code, then have the student approve it in StudyGuard.'; list.append(empty); } else result.students.forEach(student => list.append(createStudentCard(student))); }

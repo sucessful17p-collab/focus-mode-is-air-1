@@ -52,6 +52,9 @@ CREATE INDEX IF NOT EXISTS focus_commands_pending_idx ON focus_commands(student_
 CREATE INDEX IF NOT EXISTS pairing_codes_expiry_idx ON pairing_codes(expires_at);
 ALTER TABLE students ADD COLUMN IF NOT EXISTS current_app TEXT;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS current_app_updated_at TIMESTAMPTZ;
+ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS strict_mode BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
+ALTER TABLE focus_commands ADD COLUMN IF NOT EXISTS end_reason TEXT;
 `;
 await pool.query(schema);
 
@@ -154,10 +157,11 @@ app.post('/api/parent/pair-codes', auth('parent'), async (req, res, next) => {
 
 app.get('/api/parent/students', auth('parent'), async (req, res, next) => {
   try {
-    const { rows } = await pool.query(`SELECT s.id,s.device_label,s.created_at,s.last_seen,s.focus_active,s.focus_started_at,s.focus_ends_at,s.current_app,s.current_app_updated_at
+    const { rows } = await pool.query(`SELECT s.id,s.device_label,s.created_at,s.last_seen,s.focus_active,s.focus_started_at,s.focus_ends_at,s.current_app,s.current_app_updated_at,
+      (SELECT c.ended_at FROM focus_commands c WHERE c.student_id=s.id AND c.parent_id=l.parent_id AND c.end_reason='student_stopped' ORDER BY c.ended_at DESC LIMIT 1) AS student_stopped_at
       FROM students s JOIN parent_student_links l ON l.student_id=s.id
       WHERE l.parent_id=$1 AND l.revoked_at IS NULL AND s.unlinked_at IS NULL ORDER BY l.linked_at`, [req.actorId]);
-    res.json({ students: rows.map(row => ({ id: row.id, label: row.device_label, paired_at: row.created_at, last_seen: row.last_seen, current_app: row.current_app_updated_at && Date.now() - new Date(row.current_app_updated_at).getTime() < 60_000 ? row.current_app : null, focus_active: row.focus_active && row.focus_ends_at && new Date(row.focus_ends_at) > new Date(), focus_ends_at: row.focus_ends_at })) });
+    res.json({ students: rows.map(row => ({ id: row.id, label: row.device_label, paired_at: row.created_at, last_seen: row.last_seen, student_stopped_at: row.student_stopped_at, current_app: row.current_app_updated_at && Date.now() - new Date(row.current_app_updated_at).getTime() < 60_000 ? row.current_app : null, focus_active: row.focus_active && row.focus_ends_at && new Date(row.focus_ends_at) > new Date(), focus_ends_at: row.focus_ends_at })) });
   } catch (error) { next(error); }
 });
 
@@ -170,7 +174,7 @@ app.post('/api/parent/students/:studentId/commands', auth('parent'), async (req,
     const linked = await pool.query('SELECT 1 FROM parent_student_links WHERE parent_id=$1 AND student_id=$2 AND revoked_at IS NULL', [req.actorId, studentId]);
     if (!linked.rowCount) return res.status(404).json({ error: 'This student is not linked to your account.' });
     const id = uuid();
-    await pool.query('INSERT INTO focus_commands(id,parent_id,student_id,command,minutes,task_label,expires_at) VALUES($1,$2,$3,\'start_focus\',$4,$5,now()+interval \'24 hours\')', [id, req.actorId, studentId, minutes, task]);
+    await pool.query('INSERT INTO focus_commands(id,parent_id,student_id,command,minutes,task_label,strict_mode,expires_at) VALUES($1,$2,$3,\'start_focus\',$4,$5,$6,now()+interval \'24 hours\')', [id, req.actorId, studentId, minutes, task, req.body?.strict_mode === true]);
     res.status(201).json({ command_id: id, status: 'queued', expires_in_hours: 24 });
   } catch (error) { next(error); }
 });
@@ -213,9 +217,9 @@ app.post('/api/student/pair', authLimit, async (req, res, next) => {
 app.get('/api/student/commands', auth('student'), async (req, res, next) => {
   try {
     await pool.query('UPDATE students SET last_seen=now() WHERE id=$1', [req.actorId]);
-    const { rows } = await pool.query(`SELECT id,command,minutes,task_label,created_at,expires_at FROM focus_commands
+    const { rows } = await pool.query(`SELECT id,command,minutes,task_label,strict_mode,created_at,expires_at FROM focus_commands
       WHERE student_id=$1 AND status='queued' AND expires_at>now() ORDER BY created_at LIMIT 5`, [req.actorId]);
-    res.json({ commands: rows.map(row => ({ id: row.id, command: row.command, minutes: row.minutes, task: row.task_label, created_at: row.created_at, expires_at: row.expires_at })) });
+    res.json({ commands: rows.map(row => ({ id: row.id, command: row.command, minutes: row.minutes, strict_mode: row.strict_mode, task: row.task_label, created_at: row.created_at, expires_at: row.expires_at })) });
   } catch (error) { next(error); }
 });
 
@@ -225,6 +229,20 @@ app.post('/api/student/commands/:commandId/ack', auth('student'), async (req, re
     const { rowCount } = await pool.query(`UPDATE focus_commands SET status=$1,acknowledged_at=now()
       WHERE id=$2 AND student_id=$3 AND status='queued' AND expires_at>now()`, [status, req.params.commandId, req.actorId]);
     if (!rowCount) return res.status(404).json({ error: 'Command is no longer pending.' });
+    res.status(204).end();
+  } catch (error) { next(error); }
+});
+
+app.post('/api/student/commands/:commandId/end', auth('student'), async (req, res, next) => {
+  try {
+    const id = req.params.commandId;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return res.status(400).json({ error: 'Invalid command ID.' });
+    const reported = Number(req.body?.ended_at);
+    const endedAt = Number.isFinite(reported) && reported > 0 && reported <= Date.now() + 60_000 ? new Date(reported) : new Date();
+    const result = await pool.query(`UPDATE focus_commands SET ended_at=COALESCE(ended_at,$3),end_reason='student_stopped'
+      WHERE id=$1 AND student_id=$2 AND status IN ('queued','accepted')`, [id, req.actorId, endedAt]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Focus request not found.' });
+    await pool.query('UPDATE students SET focus_active=false,focus_ends_at=NULL WHERE id=$1 AND focus_started_at <= $2', [req.actorId, endedAt]);
     res.status(204).end();
   } catch (error) { next(error); }
 });
