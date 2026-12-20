@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.MediaMetadataRetriever
 import android.media.AudioTrack
 import android.media.AudioFormat
 import android.media.AudioAttributes
@@ -15,6 +16,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
@@ -66,6 +68,7 @@ class MainActivity : Activity() {
     private val recordPermissionRequest = 73
     private val videoNoteRequest = 74
     private var videoCapsule = false
+    private var pendingVideoCaptureUri: Uri? = null
     private var notePlayer: MediaPlayer? = null
     private var soundTrack: AudioTrack? = null
     private var soundThread: Thread? = null
@@ -622,8 +625,27 @@ class MainActivity : Activity() {
                     else startVoiceRecording()
                 } else {
                     videoCapsule = capsule
-                    val intent = Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE).putExtra("android.intent.extra.durationLimit", 10)
-                    try { startActivityForResult(intent, videoNoteRequest) } catch (_: Exception) { Toast.makeText(this, "No camera app is available.", Toast.LENGTH_SHORT).show() }
+                    try {
+                        val intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+                            .putExtra("android.intent.extra.durationLimit", 10)
+                        if (android.os.Build.VERSION.SDK_INT >= 29) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Video.Media.DISPLAY_NAME, "studyguard_note_${System.currentTimeMillis()}.mp4")
+                                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/StudyGuard")
+                            }
+                            val output = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                                ?: error("Could not prepare a video file.")
+                            pendingVideoCaptureUri = output
+                            intent.putExtra(MediaStore.EXTRA_OUTPUT, output)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        }
+                        startActivityForResult(intent, videoNoteRequest)
+                    } catch (error: Exception) {
+                        pendingVideoCaptureUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+                        pendingVideoCaptureUri = null
+                        Toast.makeText(this, "Could not open a camera for recording: ${error.message ?: "no camera app"}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }.setNegativeButton("Not now", null).show()
     }
@@ -985,15 +1007,41 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result callback used for broad Android compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == videoNoteRequest && resultCode == RESULT_OK) {
-            val uri = data?.data
-            if (uri != null) try {
-                val file = File(filesDir, if (videoCapsule) "time_capsule.mp4" else "past_me_note.mp4")
-                contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
-                notePrefs().edit().putString(if (videoCapsule) "capsule" else "note", file.absolutePath).apply()
-                Toast.makeText(this, if (videoCapsule) "Time capsule saved and locked until 50 study hours." else "Your video note is ready for a future you.", Toast.LENGTH_LONG).show()
-                syncWebState()
-            } catch (_: Exception) { Toast.makeText(this, "Couldn't save that video note.", Toast.LENGTH_SHORT).show() }
+        if (requestCode == videoNoteRequest) {
+            val captureUri = pendingVideoCaptureUri
+            pendingVideoCaptureUri = null
+            if (resultCode == RESULT_OK) {
+                val uri = captureUri ?: data?.data
+                var staged: File? = null
+                try {
+                    require(uri != null) { "Camera did not return a saved video." }
+                    val target = File(filesDir, if (videoCapsule) "time_capsule.mp4" else "past_me_note.mp4")
+                    val stagedFile = File.createTempFile("past-me-video-", ".mp4", cacheDir)
+                    staged = stagedFile
+                    contentResolver.openInputStream(uri)?.use { input -> stagedFile.outputStream().use { output -> input.copyTo(output) } }
+                        ?: error("Camera video could not be opened.")
+                    require(stagedFile.isFile && stagedFile.length() > 1024L) { "Recorded video file is empty." }
+                    val retriever = MediaMetadataRetriever()
+                    val duration = try {
+                        retriever.setDataSource(stagedFile.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally { retriever.release() }
+                    require(duration > 0L) { "The camera did not finish a playable video." }
+                    stagedFile.copyTo(target, overwrite = true)
+                    notePrefs().edit().putString(if (videoCapsule) "capsule" else "note", target.absolutePath).apply()
+                    Toast.makeText(this, if (videoCapsule) "Time capsule video saved and locked until 50 study hours." else "Your video note was saved and is ready to play.", Toast.LENGTH_LONG).show()
+                    syncWebState()
+                } catch (error: Exception) {
+                    Toast.makeText(this, "Video was not saved: ${error.message ?: "recording unavailable"}. Please record it again.", Toast.LENGTH_LONG).show()
+                } finally {
+                    staged?.delete()
+                    captureUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+                    if (data?.data != null && data.data != captureUri) try { contentResolver.delete(data.data!!, null, null) } catch (_: Exception) { }
+                }
+            } else {
+                captureUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+                Toast.makeText(this, "Video recording cancelled. Your existing note is unchanged.", Toast.LENGTH_SHORT).show()
+            }
         } else if (requestCode == 43 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "Study PDF"
