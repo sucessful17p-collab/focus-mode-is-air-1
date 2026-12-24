@@ -2,6 +2,7 @@ package com.studyguard.focus
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.media.MediaMetadataRetriever
@@ -41,6 +42,14 @@ class OfflineVideoActivity : Activity() {
         urlField = EditText(this).apply { hint = "https://…/lesson.mp4"; setSingleLine(); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }; body.addView(urlField)
         consent = CheckBox(this).apply { text = "I own the video and its audio, and it contains no third-party music." }; body.addView(consent)
         download = Button(this).apply { text = "Download full video"; setOnClickListener { startDownload() } }; body.addView(download)
+        body.addView(Button(this).apply { text = "Load into RAM for this session"; setOnClickListener {
+            val raw = urlField.text.toString().trim()
+            val title = titleField.text.toString().trim()
+            if (RamVideoActivity.directUrl(raw) == null) status.text = "Use a direct HTTPS MP4 link to your own video."
+            else if (title.isBlank() || !consent.isChecked) status.text = "Enter a title and confirm ownership first."
+            else if (download.isEnabled) startActivity(Intent(this@OfflineVideoActivity, RamVideoActivity::class.java)
+                .putExtra(RamVideoActivity.EXTRA_URL, raw).putExtra(RamVideoActivity.EXTRA_TITLE, title))
+        } })
         cancel = Button(this).apply { text = "Cancel download"; isEnabled = false; setOnClickListener { cancelled.set(true); connection?.disconnect() } }; body.addView(cancel)
         status = label(""); body.addView(status)
         body.addView(label("Saved on this phone").apply { textSize = 20f })
