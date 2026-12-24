@@ -475,6 +475,9 @@ class MainActivity : Activity() {
                 catch (_: Exception) { verificationActivityLaunched = false; focus.edit().putBoolean("monitoring", false).putBoolean("verified_required", false).apply(); Toast.makeText(this@MainActivity, "Could not open the selected lesson.", Toast.LENGTH_LONG).show() }
             }
         }
+        @JavascriptInterface fun openOfflineVideos() = runOnUiThread {
+            startActivity(Intent(this@MainActivity, OfflineVideoActivity::class.java))
+        }
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {

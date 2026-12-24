@@ -23,6 +23,7 @@
         <activity android:name=".ReminderStudioActivity" android:exported="false" />
         <activity android:name=".PdfStudyActivity" android:exported="false" />
         <activity android:name=".StudyVideoActivity" android:exported="false" />
+        <activity android:name=".OfflineVideoActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".JeeDiagnosisActivity" android:exported="false" />
         <activity android:name=".ShinobuChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service
