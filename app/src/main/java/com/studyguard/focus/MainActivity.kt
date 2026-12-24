@@ -481,6 +481,27 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openRamVideos() = runOnUiThread {
             startActivity(Intent(this@MainActivity, OfflineVideoActivity::class.java).putExtra(OfflineVideoActivity.EXTRA_RAM_MODE, true))
         }
+        @JavascriptInterface fun youtubeLinkOptions() = runOnUiThread {
+            val input = EditText(this@MainActivity).apply {
+                hint = "https://www.youtube.com/watch?v=…"
+                setSingleLine()
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            }
+            AlertDialog.Builder(this@MainActivity).setTitle("YouTube link options").setView(input)
+                .setNegativeButton("Cancel", null).setPositiveButton("Continue") { _, _ ->
+                    val uri = Uri.parse(input.text.toString().trim())
+                    val host = uri.host?.lowercase(Locale.ROOT)
+                    val id = when {
+                        host == "youtu.be" -> uri.pathSegments.firstOrNull()
+                        host in setOf("youtube.com", "www.youtube.com", "m.youtube.com") && uri.path == "/watch" -> uri.getQueryParameter("v")
+                        host in setOf("youtube.com", "www.youtube.com", "m.youtube.com") && uri.pathSegments.firstOrNull() in setOf("embed", "live") -> uri.pathSegments.getOrNull(1)
+                        else -> null
+                    }
+                    if (uri.scheme !in setOf("https", "http") || id == null || !id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                        Toast.makeText(this@MainActivity, "Enter a regular YouTube video link.", Toast.LENGTH_LONG).show()
+                    } else showYoutubeLinkActions(id)
+                }.show()
+        }
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {
@@ -489,6 +510,22 @@ class MainActivity : Activity() {
                 catch (_: Exception) { Toast.makeText(this@MainActivity, "Could not open the selected study video", Toast.LENGTH_SHORT).show() }
             }
         }
+    }
+
+    private fun showYoutubeLinkActions(id: String) {
+        AlertDialog.Builder(this).setTitle("YouTube video")
+            .setMessage("StudyGuard can play this link online. For offline viewing, open YouTube and use its Download option if available. YouTube controls buffering, so this link cannot be loaded into StudyGuard RAM.")
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Open in YouTube") { _, _ ->
+                val uri = Uri.parse("https://www.youtube.com/watch?v=$id")
+                try { startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.youtube")) }
+                catch (_: Exception) { try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {
+                    Toast.makeText(this, "No app can open YouTube.", Toast.LENGTH_LONG).show()
+                } }
+            }
+            .setPositiveButton("Play in StudyGuard") { _, _ ->
+                startActivity(Intent(this, StudyVideoActivity::class.java).putExtra(StudyVideoActivity.EXTRA_VIDEO_ID, id))
+            }.show()
     }
 
     private fun updateAutoAnswerUi(enabled: Boolean) {
