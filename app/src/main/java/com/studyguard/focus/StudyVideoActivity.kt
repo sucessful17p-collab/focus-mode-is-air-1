@@ -145,7 +145,19 @@ class StudyVideoActivity : Activity() {
             <script>
             let player,ready=false,pauseCard=false,ending=false,pauseTimer=0,progressTimer=0,loopEnabled=false,lastSegmentLoop=0;
             const verifyRange=VERIFIED_RANGE,verifyFrom=VIDEO_START_SECONDS,verifyTo=VIDEO_END_SECONDS;
+            function installBufferIndicator(){
+              const playback=document.querySelector('.playback'),track=document.createElement('div'),fill=document.createElement('div');
+              const style=document.createElement('style');style.textContent='.playback{position:relative;padding-top:12px}body.fullscreen .playback{position:fixed;padding-top:16px}';document.head.append(style);
+              track.style.cssText='position:absolute;top:2px;left:18px;right:18px;height:4px;background:#505766;border-radius:4px;overflow:hidden';
+              track.setAttribute('role','progressbar');track.setAttribute('aria-label','Video player buffer estimate');track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax','100');
+              fill.style.cssText='height:100%;width:0%;background:white;border-radius:4px';track.append(fill);playback.append(track);
+              const note=document.createElement('span');note.className='time';note.setAttribute('aria-live','off');note.textContent='Buffer: 0%';playback.append(note);
+              setInterval(()=>{try{const fraction=player.getVideoLoadedFraction();if(!Number.isFinite(fraction))return;const percent=Math.round(Math.max(0,Math.min(1,fraction))*100);fill.style.width=percent+'%';track.setAttribute('aria-valuenow',String(percent));note.textContent='Buffer: '+percent+'%'}catch(_){}},1000);
+              const replay=document.createElement('button');replay.textContent='Replay';replay.onclick=()=>{if(!ready)return;ending=false;document.getElementById('shield').style.display='none';player.seekTo(verifyRange?verifyFrom:0,true);player.playVideo()};document.querySelector('.controls').append(replay);
+              const help=document.createElement('p');help.className='foot';help.textContent='The white bar estimates how much the YouTube player has loaded. Replay and Loop may reuse buffered data, but the player can still need internet.';document.querySelector('.foot').after(help);
+            }
             function configurePlaybackControls(){
+              installBufferIndicator();
               const speed=document.getElementById('speed'),available=player.getAvailablePlaybackRates()||[],rates=available.length?available:[1],current=player.getPlaybackRate()||1;
               speed.innerHTML='';rates.forEach(rate=>{const option=document.createElement('option');option.value=String(rate);option.textContent=String(rate)+'×';speed.appendChild(option)});
               const chosen=rates.indexOf(current)>=0?current:(rates.indexOf(1)>=0?1:rates[0]);speed.value=String(chosen);if(chosen!==current)player.setPlaybackRate(chosen);
