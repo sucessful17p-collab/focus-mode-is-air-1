@@ -42,12 +42,12 @@ object ReminderVideoEncoder {
         val pixels = IntArray(W * H)
         val canvas = Canvas(frame)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 27f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; textSize = 27f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
         val layout = StaticLayout.Builder.obtain(message, 0, message.length, textPaint, W - 64)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(5).setEllipsize(TextUtils.TruncateAt.END).build()
         val shade = Paint().apply { shader = LinearGradient(0f, H * .34f, 0f, H.toFloat(), intArrayOf(0x00000000, 0xDD10131B.toInt(), 0xFF10131B.toInt()), floatArrayOf(0f, .72f, 1f), Shader.TileMode.CLAMP) }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 23f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER; setShadowLayer(5f, 0f, 2f, Color.BLACK) }
-        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; textSize = 23f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER; setShadowLayer(5f, 0f, 2f, Color.BLACK) }
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accent }
         val fade = Paint()
         val info = MediaCodec.BufferInfo()
         var track = -1

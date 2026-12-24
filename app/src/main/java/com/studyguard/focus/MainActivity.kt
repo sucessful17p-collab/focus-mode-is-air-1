@@ -306,6 +306,7 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
+            .put("service_enabled", isFocusServiceEnabled()).toString()
         @JavascriptInterface fun setParentAutoAnswer(enabled: Boolean) = runOnUiThread {
             val prefs = getSharedPreferences("parent_control", MODE_PRIVATE)
             if (!enabled) {
@@ -324,7 +325,6 @@ class MainActivity : Activity() {
                     }.show()
             }
         }
-            .put("service_enabled", isFocusServiceEnabled()).toString()
         @JavascriptInterface fun openPendingParentCall() = runOnUiThread {
             val id = getSharedPreferences("parent_control", MODE_PRIVATE).getString("pending_call_id", null)
             if (id == null) Toast.makeText(this@MainActivity, "No pending parent call.", Toast.LENGTH_SHORT).show()

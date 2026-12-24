@@ -1135,15 +1135,16 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun showFullScreenReminderVideo(assetName: String, heading: String, message: String) {
-        currentWho = when (assetName) {
+        val who = when (assetName) {
             "kanao_shorts.mp4" -> "kanao"
             "shinobu_video.mp4" -> "shinobu"
             "other_app_reminder.mp4" -> "other_app"
             "luffy_personal.mp4" -> "luffy"
             else -> "zoro"
         }
-        val personalFile = PersonalReminders.file(this, currentWho)
-        val personal = PersonalReminders.settings(this, currentWho)
+        currentWho = who
+        val personalFile = PersonalReminders.file(this, who)
+        val personal = PersonalReminders.settings(this, who)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = VideoView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
