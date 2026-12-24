@@ -478,6 +478,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openOfflineVideos() = runOnUiThread {
             startActivity(Intent(this@MainActivity, OfflineVideoActivity::class.java))
         }
+        @JavascriptInterface fun openRamVideos() = runOnUiThread {
+            startActivity(Intent(this@MainActivity, OfflineVideoActivity::class.java).putExtra(OfflineVideoActivity.EXTRA_RAM_MODE, true))
+        }
         @JavascriptInterface fun openVideo(videoId: String) {
             if (!videoId.matches(Regex("[A-Za-z0-9_-]{6,20}"))) return
             runOnUiThread {

@@ -147,17 +147,17 @@ class StudyVideoActivity : Activity() {
             const verifyRange=VERIFIED_RANGE,verifyFrom=VIDEO_START_SECONDS,verifyTo=VIDEO_END_SECONDS;
             function installBufferIndicator(){
               const playback=document.querySelector('.playback'),track=document.createElement('div'),fill=document.createElement('div');
-              const style=document.createElement('style');style.textContent='.playback{position:relative;padding-top:12px}body.fullscreen .playback{position:fixed;padding-top:16px}';document.head.append(style);
-              track.style.cssText='position:absolute;top:2px;left:18px;right:18px;height:4px;background:#505766;border-radius:4px;overflow:hidden';
+              const style=document.createElement('style');style.textContent='.playback{flex-wrap:wrap}.bufferBox{width:100%;padding:8px 0;color:#fff;font-size:14px}.bufferTrack{height:10px;background:#515968;border-radius:8px;overflow:hidden;margin-top:5px}body.fullscreen .playback{position:fixed}';document.head.append(style);
+              const box=document.createElement('div');box.className='bufferBox';
+              const note=document.createElement('div');note.textContent='Video buffer · waiting for player';box.append(note);
+              track.className='bufferTrack';
               track.setAttribute('role','progressbar');track.setAttribute('aria-label','Video player buffer estimate');track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax','100');
-              fill.style.cssText='height:100%;width:0%;background:white;border-radius:4px';track.append(fill);playback.append(track);
-              const note=document.createElement('span');note.className='time';note.setAttribute('aria-live','off');note.textContent='Buffer: 0%';playback.append(note);
-              setInterval(()=>{try{const fraction=player.getVideoLoadedFraction();if(!Number.isFinite(fraction))return;const percent=Math.round(Math.max(0,Math.min(1,fraction))*100);fill.style.width=percent+'%';track.setAttribute('aria-valuenow',String(percent));note.textContent='Buffer: '+percent+'%'}catch(_){}},1000);
+              fill.style.cssText='height:100%;width:0%;background:white;border-radius:8px';track.append(fill);box.append(track);playback.prepend(box);
+              setInterval(()=>{if(!ready||!player)return;try{const fraction=player.getVideoLoadedFraction();if(!Number.isFinite(fraction))return;const percent=Math.round(Math.max(0,Math.min(1,fraction))*100);fill.style.width=percent+'%';track.setAttribute('aria-valuenow',String(percent));note.textContent='Video buffer · '+percent+'% loaded'}catch(_){}},1000);
               const replay=document.createElement('button');replay.textContent='Replay';replay.onclick=()=>{if(!ready)return;ending=false;document.getElementById('shield').style.display='none';player.seekTo(verifyRange?verifyFrom:0,true);player.playVideo()};document.querySelector('.controls').append(replay);
               const help=document.createElement('p');help.className='foot';help.textContent='The white bar estimates how much the YouTube player has loaded. Replay and Loop may reuse buffered data, but the player can still need internet.';document.querySelector('.foot').after(help);
             }
             function configurePlaybackControls(){
-              installBufferIndicator();
               const speed=document.getElementById('speed'),available=player.getAvailablePlaybackRates()||[],rates=available.length?available:[1],current=player.getPlaybackRate()||1;
               speed.innerHTML='';rates.forEach(rate=>{const option=document.createElement('option');option.value=String(rate);option.textContent=String(rate)+'×';speed.appendChild(option)});
               const chosen=rates.indexOf(current)>=0?current:(rates.indexOf(1)>=0?1:rates[0]);speed.value=String(chosen);if(chosen!==current)player.setPlaybackRate(chosen);
@@ -171,7 +171,7 @@ class StudyVideoActivity : Activity() {
             function toggleLoop(){loopEnabled=!loopEnabled;const button=document.getElementById('loopbtn');button.textContent=loopEnabled?'Loop: On':'Loop: Off';button.setAttribute('aria-pressed',String(loopEnabled))}
             function toggleFullscreen(){const full=document.body.classList.toggle('fullscreen'),button=document.getElementById('fullbtn'),custom=document.getElementById('customSpeedControls');button.textContent=full?'Exit full screen':'Full screen';if(full){custom.style.position='fixed';custom.style.bottom='112px';custom.style.left='0';custom.style.right='0';custom.style.zIndex='12';custom.style.background='#10131bcc'}else{custom.removeAttribute('style');custom.style.display='flex';custom.style.gap='8px';custom.style.padding='0 14px 12px';custom.style.alignItems='center'}}function toggleVideo(){if(!ready)return;if(player.getPlayerState()===YT.PlayerState.PLAYING)player.pauseVideo();else if(!ending)player.playVideo()}
             function showCard(who){document.getElementById('overlay').style.display='flex';document.getElementById('name').textContent=who==='luffy'?'Luffy':'Zoro';document.getElementById('quote').textContent=who==='luffy'?'I am baka, but you shall study.':"Korusteara e't ni' me koresteara.";document.getElementById('portrait').src=who==='luffy'?LUFFY_URL:ZORO_URL;document.getElementById('fallback').textContent=who==='luffy'?'🏴‍☠️':'⚔️';document.getElementById('portrait').onerror=()=>{document.getElementById('portrait').style.display='none';document.getElementById('fallback').style.display='block'};document.getElementById('next').textContent=who==='luffy'?'Show Zoro':'Back to study video';document.getElementById('next').onclick=who==='luffy'?()=>{Android.showZoroVideo()}:()=>{document.getElementById('overlay').style.display='none';pauseCard=false;Android.resumeStudyVideo()}}function nextReminder(){document.getElementById('overlay').style.display='none';Android.showZoroVideo()}
-            function loadPlayer(){let s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';document.head.appendChild(s)}loadPlayer();</script></body></html>
+            function loadPlayer(){let s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';document.head.appendChild(s)}installBufferIndicator();loadPlayer();</script></body></html>
         """.trimIndent()
         return code
             .replace("VIDEO_ID", JSONObject.quote(intent.getStringExtra(EXTRA_VIDEO_ID)!!))

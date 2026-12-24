@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Downloads direct links to videos the user is entitled to store. */
 class OfflineVideoActivity : Activity() {
+    companion object { const val EXTRA_RAM_MODE = "ram_mode" }
     private val folder get() = File(filesDir, "offline_videos").apply { mkdirs() }
     private val prefs get() = getSharedPreferences("offline_videos", MODE_PRIVATE)
     private lateinit var urlField: EditText
@@ -34,14 +35,15 @@ class OfflineVideoActivity : Activity() {
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val ramMode = intent.getBooleanExtra(EXTRA_RAM_MODE, false)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(20)) }
         fun label(s: String) = TextView(this).apply { text = s; textSize = 16f; setPadding(0, dp(8), 0, dp(8)) }
-        body.addView(label("Offline study videos").apply { textSize = 24f })
+        body.addView(label(if (ramMode) "Temporary RAM video" else "Offline study videos").apply { textSize = 24f })
         body.addView(label("Paste a direct HTTPS link to your own MP4. YouTube links use the online player."))
         titleField = EditText(this).apply { hint = "Lesson title"; setSingleLine(); filters = arrayOf(android.text.InputFilter.LengthFilter(80)) }; body.addView(titleField)
         urlField = EditText(this).apply { hint = "https://…/lesson.mp4"; setSingleLine(); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }; body.addView(urlField)
         consent = CheckBox(this).apply { text = "I own the video and its audio, and it contains no third-party music." }; body.addView(consent)
-        download = Button(this).apply { text = "Download full video"; setOnClickListener { startDownload() } }; body.addView(download)
+        download = Button(this).apply { text = "Download full video"; if (ramMode) visibility = android.view.View.GONE; setOnClickListener { startDownload() } }; body.addView(download)
         body.addView(Button(this).apply { text = "Load into RAM for this session"; setOnClickListener {
             val raw = urlField.text.toString().trim()
             val title = titleField.text.toString().trim()
@@ -52,8 +54,8 @@ class OfflineVideoActivity : Activity() {
         } })
         cancel = Button(this).apply { text = "Cancel download"; isEnabled = false; setOnClickListener { cancelled.set(true); connection?.disconnect() } }; body.addView(cancel)
         status = label(""); body.addView(status)
-        body.addView(label("Saved on this phone").apply { textSize = 20f })
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; body.addView(list)
+        body.addView(label("Saved on this phone").apply { textSize = 20f; if (ramMode) visibility = android.view.View.GONE })
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; if (ramMode) visibility = android.view.View.GONE }; body.addView(list)
         body.addView(Button(this).apply { text = "Back"; setOnClickListener { finish() } })
         setContentView(ScrollView(this).apply { addView(body) })
         renderList()
