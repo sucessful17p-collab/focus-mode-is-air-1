@@ -2,6 +2,8 @@ package com.studyguard.focus
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -50,6 +52,7 @@ class ShinobuChatActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var stopButton: Button
     private lateinit var muteButton: Button
+    private lateinit var regenButton: Button
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var listening = false
@@ -58,6 +61,8 @@ class ShinobuChatActivity : Activity() {
     @Volatile private var cancelledByUser = false
     @Volatile private var activeConnection: HttpURLConnection? = null
     private val chatHistory = ArrayList<Pair<String, String>>()
+    private var lastQuestion = ""
+    private var lastReplyBubble: TextView? = null
     private var videoTranscript = ""
     private val voiceRequest = 781
     private val micPermissionRequest = 782
@@ -91,7 +96,7 @@ class ShinobuChatActivity : Activity() {
             addMessage("Shinobu", "Hello! Ask me about your timetable, focus progress, or a study question. You can type, or tap Talk to use Android speech recognition. I only listen after you ask me to.")
         }
         val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
-        if (companionPrefs.getBoolean("ollama_enabled", false)) {
+        if (companionPrefs.getBoolean("ollama_enabled", false) && OllamaLocal.isWifiConnected(this)) {
             val base = companionPrefs.getString("ollama_base_url", "").orEmpty()
             val model = companionPrefs.getString("ollama_model", "").orEmpty()
             Thread { OllamaLocal.prewarm(base, model) }.apply { name = "StudyGuard-Ollama-Prewarm"; isDaemon = true; start() }
@@ -145,7 +150,9 @@ class ShinobuChatActivity : Activity() {
         stopButton = Button(this).apply { text = "Stop"; isAllCaps = false; visibility = View.GONE; setOnClickListener { stopGeneration() } }
         actions.addView(stopButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
         muteButton = Button(this).apply { text = "Voice on"; isAllCaps = false; setOnClickListener { toggleMute() } }
-        actions.addView(muteButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
+        actions.addView(muteButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
+        regenButton = Button(this).apply { text = "Regen"; isAllCaps = false; visibility = View.GONE; setOnClickListener { regenerateOrRetry() } }
+        actions.addView(regenButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
         root.addView(actions, LinearLayout.LayoutParams(-1, dp(50)))
         root.addView(Button(this).apply {
             text = "Close · return to my study app"; isAllCaps = false
@@ -232,6 +239,32 @@ class ShinobuChatActivity : Activity() {
         inFlight = sending
         sendButton.isEnabled = !sending
         stopButton.visibility = if (sending) View.VISIBLE else View.GONE
+        if (sending) regenButton.visibility = View.GONE
+    }
+
+    private fun isNearBottom(): Boolean {
+        if (!::scroll.isInitialized || scroll.childCount == 0) return true
+        val contentBottom = scroll.getChildAt(0).bottom
+        return contentBottom - (scroll.scrollY + scroll.height) <= dp(80)
+    }
+
+    private fun scrollToBottomIfNear(force: Boolean = false) {
+        if (!::scroll.isInitialized) return
+        if (force || isNearBottom()) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun regenerateOrRetry() {
+        if (inFlight || lastQuestion.isBlank()) return
+        val isRetry = regenButton.text.toString() == "Retry"
+        if (!isRetry) {
+            synchronized(chatHistory) {
+                if (chatHistory.size >= 2 && chatHistory.last().first == "assistant") {
+                    chatHistory.removeAt(chatHistory.lastIndex)
+                    chatHistory.removeAt(chatHistory.lastIndex)
+                }
+            }
+        }
+        sendQuestionText(lastQuestion, addUserBubble = false, temperature = if (isRetry) 0.3f else 0.6f, reuseBubble = lastReplyBubble)
     }
 
     private fun stopGeneration() {
@@ -263,7 +296,13 @@ class ShinobuChatActivity : Activity() {
         val question = input.text.toString().trim().take(1200)
         if (question.isBlank()) { input.error = "Write a question first"; return }
         input.text.clear()
-        addMessage("You", question)
+        sendQuestionText(question, addUserBubble = true, temperature = 0.3f, reuseBubble = null)
+    }
+
+    private fun sendQuestionText(question: String, addUserBubble: Boolean, temperature: Float, reuseBubble: TextView?) {
+        if (inFlight) return
+        lastQuestion = question
+        if (addUserBubble) addMessage("You", question)
         cancelledByUser = false
         setSending(true)
         status.text = "Shinobu is thinking…"
@@ -274,7 +313,8 @@ class ShinobuChatActivity : Activity() {
             var answer: String? = null
             var offlineAnswer = false
             var connection: HttpURLConnection? = null
-            var streamBubble: TextView? = null
+            var streamBubble: TextView? = reuseBubble
+            var stats: OllamaLocal.OllamaStats? = null
             var lastUiUpdate = 0L
             try {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
@@ -294,7 +334,7 @@ class ShinobuChatActivity : Activity() {
                     val transcriptNote = if (videoTranscript.isNotBlank()) "\nTIMESTAMPED VIDEO TRANSCRIPT:\n${videoTranscript.take(4000)}" else ""
                     val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 600 words.$videoInstruction Supplied app context: $context$transcriptNote"
                     val userPrompt = if (videoTranscript.isNotBlank() && historySnapshot.isEmpty()) "$question\n\nTIMESTAMPED VIDEO TRANSCRIPT (caption source):\n$videoTranscript" else question
-                    val ctxSize = if (videoTranscript.isNotBlank() || historySnapshot.size >= 4) 4096 else 1536
+                    val ctxSize = if (videoTranscript.isNotBlank() || historySnapshot.isNotEmpty()) 8192 else 2048
                     answer = OllamaLocal.chatStream(
                         prefs.getString("ollama_base_url", "").orEmpty(),
                         prefs.getString("ollama_model", "").orEmpty(),
@@ -303,18 +343,20 @@ class ShinobuChatActivity : Activity() {
                         numPredict = 900,
                         numCtx = ctxSize,
                         keepAlive = "30m",
+                        temperature = temperature,
                         history = historySnapshot,
-                        onConnection = { conn -> activeConnection = conn; connection = conn }
+                        onConnection = { conn -> activeConnection = conn; connection = conn },
+                        onStats = { stats = it }
                     ) { partial ->
                         streamText.setLength(0)
                         streamText.append(partial)
                         val now = System.currentTimeMillis()
-                        if (now - lastUiUpdate >= 80L) {
+                        if (now - lastUiUpdate >= 100L) {
                             lastUiUpdate = now
                             runOnUiThread {
-                                val bubble = streamBubble ?: addMessage("Shinobu", partial).also { streamBubble = it }
+                                val bubble = streamBubble ?: addMessage("Shinobu", partial).also { streamBubble = it; lastReplyBubble = it }
                                 bubble.text = renderBubbleText("Shinobu", partial)
-                                if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                                scrollToBottomIfNear()
                             }
                         }
                     }
@@ -348,7 +390,7 @@ class ShinobuChatActivity : Activity() {
             } catch (e: Exception) {
                 if (!cancelledByUser) {
                     statusText = if (getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false))
-                        "Could not reach Ollama. Check that your laptop and phone share Wi-Fi, Ollama is running, and the laptop firewall allows private-network access on port 11434. (${e.message ?: "connection failed"})"
+                        e.message ?: "Could not reach Ollama. Check Wi-Fi, Ollama, and firewall."
                     else e.message ?: "Could not reach your AI backend."
                 }
             }
@@ -368,8 +410,13 @@ class ShinobuChatActivity : Activity() {
                             trimHistory()
                         }
                         val bubble = streamBubble
-                        if (bubble != null) bubble.text = renderBubbleText("Shinobu", "$partial\n\n[stopped]")
+                        if (bubble != null) {
+                            bubble.text = renderBubbleText("Shinobu", "$partial\n\n[stopped]")
+                            lastReplyBubble = bubble
+                        }
                     }
+                    regenButton.text = "Retry"
+                    regenButton.visibility = View.VISIBLE
                     status.text = "Generation stopped."
                 } else if (reply != null) {
                     synchronized(chatHistory) {
@@ -378,15 +425,33 @@ class ShinobuChatActivity : Activity() {
                         trimHistory()
                     }
                     val bubble = streamBubble
-                    if (bubble != null) bubble.text = renderBubbleText("Shinobu", reply) else addMessage("Shinobu", reply)
-                    if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                    if (bubble != null) {
+                        bubble.text = renderBubbleText("Shinobu", reply)
+                        lastReplyBubble = bubble
+                    } else {
+                        lastReplyBubble = addMessage("Shinobu", reply)
+                    }
+                    scrollToBottomIfNear()
+                    val statSuffix = stats?.let { String.format(Locale.US, " · %d tok · %.1f tok/s", it.evalCount, it.tokensPerSec) }.orEmpty()
                     status.text = when {
                         offlineAnswer -> "Offline study guide · no AI backend request was made."
-                        getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false) -> "Answered by Ollama on your laptop · voice is spoken on this phone."
+                        getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false) -> "Answered by Ollama$statSuffix · voice on phone."
                         else -> "Answered by your configured backend · voice is spoken on this phone."
                     }
+                    regenButton.text = "Regen"
+                    regenButton.visibility = if (offlineAnswer) View.GONE else View.VISIBLE
                     speak(reply)
-                } else status.text = statusText
+                } else {
+                    val partial = streamText.toString().trim()
+                    val bubble = streamBubble
+                    if (partial.isNotEmpty() && bubble != null) {
+                        bubble.text = renderBubbleText("Shinobu", "$partial\n\n[interrupted]")
+                        lastReplyBubble = bubble
+                    }
+                    regenButton.text = "Retry"
+                    regenButton.visibility = View.VISIBLE
+                    status.text = statusText
+                }
             }
         }.apply { name = "StudyGuard-Shinobu-Chat"; isDaemon = true; start() }
     }
@@ -425,8 +490,17 @@ class ShinobuChatActivity : Activity() {
         if (voiceMuted) return
         if (ttsReady) {
             val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1000)
-            val spoken = text.replace(Regex("[*`#_>]+"), " ").replace(Regex("\\s+"), " ").trim().take(maxLen)
-            tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
+            val clean = formatMathUnicode(text)
+                .replace(Regex("[*`#_>]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(maxLen)
+            val sentences = clean.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
+            if (sentences.isEmpty()) return
+            sentences.forEachIndexed { idx, sentence ->
+                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                tts?.speak(sentence, mode, null, "shinobu-reply")
+            }
         } else status.text = "Answer ready. Text-to-speech is unavailable on this device."
     }
 
@@ -462,10 +536,33 @@ class ShinobuChatActivity : Activity() {
             this.text = renderBubbleText(who, text); setTextColor(Color.WHITE); textSize = 15f
             setTextIsSelectable(true)
             setPadding(dp(12), dp(9), dp(12), dp(9)); background = rounded(if (who == "You") 0xFF463553.toInt() else 0xFF2A2432.toInt(), 14, 0xFF695578.toInt())
+            setOnLongClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText(who, this.text.toString()))
+                Toast.makeText(this@ShinobuChatActivity, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                true
+            }
         }
         transcript.addView(bubble, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        scrollToBottomIfNear(force = true)
         return bubble
+    }
+
+    private fun formatMathUnicode(src: String): String {
+        var s = src
+        s = s.replace(Regex("\\\\frac\\{([^}]+)\\}\\{([^}]+)\\}"), "($1)/($2)")
+        s = s.replace(Regex("\\\\sqrt\\{([^}]+)\\}"), "√($1)")
+        s = s.replace("^2", "²").replace("^3", "³").replace("^0", "⁰").replace("^1", "¹")
+        val replacements = arrayOf(
+            "\\times" to "×", "\\cdot" to "·", "\\pm" to "±",
+            "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
+            "\\neq" to "≠", "\\approx" to "≈", "\\infty" to "∞",
+            "\\rightarrow" to "→", "\\to" to "→", "\\implies" to "⇒",
+            "\\Delta" to "Δ", "\\pi" to "π", "\\theta" to "θ",
+            "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\lambda" to "λ", "\\omega" to "ω"
+        )
+        for ((k, v) in replacements) s = s.replace(k, v)
+        return s.replace("$$", "").replace("$", "")
     }
 
     private fun renderBubbleText(who: String, body: String): CharSequence {
@@ -478,7 +575,7 @@ class ShinobuChatActivity : Activity() {
             return out
         }
         var inCode = false
-        val lines = body.split('\n')
+        val lines = formatMathUnicode(body).split('\n')
         for ((idx, raw) in lines.withIndex()) {
             val line = raw.trimEnd()
             val trimmed = line.trimStart()

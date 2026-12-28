@@ -213,7 +213,8 @@ class JeeDiagnosisActivity : Activity() {
                                 prefs.getString("ollama_model", "").orEmpty(),
                                 system,
                                 prompt,
-                                numPredict = 600
+                                numPredict = 500,
+                                temperature = 0.2f
                             ) { partial ->
                                 val now = System.currentTimeMillis()
                                 if (now - lastUiUpdate >= 80L) {

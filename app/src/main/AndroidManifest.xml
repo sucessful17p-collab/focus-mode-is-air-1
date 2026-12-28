@@ -25,8 +25,8 @@
         <activity android:name=".StudyVideoActivity" android:exported="false" />
         <activity android:name=".OfflineVideoActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".RamVideoActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
-        <activity android:name=".JeeDiagnosisActivity" android:exported="false" />
-        <activity android:name=".ShinobuChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".JeeDiagnosisActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".ShinobuChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <service
             android:name=".FocusAccessibilityService"
             android:label="StudyGuard focus reminders"

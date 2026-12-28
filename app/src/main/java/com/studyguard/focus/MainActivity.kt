@@ -308,21 +308,32 @@ class MainActivity : Activity() {
         @JavascriptInterface fun testOllamaConnection(baseUrl: String) {
             Thread {
                 try {
-                    val models = OllamaLocal.listModels(baseUrl)
+                    val normalized = OllamaLocal.normalizeUserUrl(baseUrl)
+                    val models = OllamaLocal.listModels(normalized)
                     val arr = org.json.JSONArray()
                     models.forEach { arr.put(it) }
-                    val msg = if (models.isEmpty()) "Connected, but no models installed. Run: ollama pull qwen2.5:1.5b"
-                        else "Connected — ${models.size} model(s) loaded."
+                    val msg = if (models.isEmpty()) "Connected to $normalized, but no models installed. Run: ollama pull qwen2.5:1.5b"
+                        else "Connected to $normalized — ${models.size} model(s) loaded."
                     runOnUiThread {
-                        web.evaluateJavascript("window.onOllamaModelsLoaded && window.onOllamaModelsLoaded(true,${JSONObject.quote(msg)},$arr)", null)
+                        web.evaluateJavascript("window.onOllamaModelsLoaded && window.onOllamaModelsLoaded(true,${JSONObject.quote(msg)},$arr,${JSONObject.quote(normalized)})", null)
                     }
                 } catch (e: Exception) {
                     val msg = e.message ?: "Could not reach Ollama. Check Wi-Fi, OLLAMA_HOST=0.0.0.0:11434, and Windows Firewall."
                     runOnUiThread {
-                        web.evaluateJavascript("window.onOllamaModelsLoaded && window.onOllamaModelsLoaded(false,${JSONObject.quote(msg)},[])", null)
+                        web.evaluateJavascript("window.onOllamaModelsLoaded && window.onOllamaModelsLoaded(false,${JSONObject.quote(msg)},[],\"\")", null)
                     }
                 }
             }.apply { name = "StudyGuard-Ollama-Test"; isDaemon = true; start() }
+        }
+        @JavascriptInterface fun scanOllamaOnWifi() {
+            Thread {
+                val hosts = OllamaLocal.discoverHosts()
+                val arr = org.json.JSONArray()
+                hosts.forEach { arr.put(it) }
+                runOnUiThread {
+                    web.evaluateJavascript("window.onOllamaHostsScanned && window.onOllamaHostsScanned($arr)", null)
+                }
+            }.apply { name = "StudyGuard-Ollama-Scan"; isDaemon = true; start() }
         }
         @JavascriptInterface fun getParentControlSettings(): String = ParentControlClient.settings(this@MainActivity)
             .put("service_enabled", isFocusServiceEnabled()).toString()
