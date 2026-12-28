@@ -84,6 +84,11 @@ if(window.Android&&Android.openReminderStudio){
   studio.onclick=()=>Android.openReminderStudio();
   document.getElementById('strictMode').closest('section').before(studio);
 }
+if(window.Android&&Android.openSuneungMode){
+  const suneung=document.createElement('button');suneung.className='open';suneung.textContent='Suneung Mode · Exam-Day Simulator';
+  suneung.onclick=()=>Android.openSuneungMode();
+  document.getElementById('strictMode').closest('section').before(suneung);
+}
 window.setStrictMode=function(enabled){
   if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){
     document.getElementById('strictMode').checked=true;return;
