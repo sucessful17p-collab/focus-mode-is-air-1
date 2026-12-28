@@ -739,8 +739,8 @@ class MainActivity : Activity() {
     }
     private fun chooseNoteType(capsule: Boolean) {
         if (capsule && totalStudyMinutes() < 3000) { Toast.makeText(this, "Your time capsule unlocks after 50 study hours.", Toast.LENGTH_LONG).show(); return }
-        AlertDialog.Builder(this).setTitle(if (capsule) "Record your time capsule" else "Leave a note for future you")
-            .setMessage(if (capsule) "This stays locked until your study time reaches 50 hours." else "A quick note, in your own voice, for a future moment. Up to 10 seconds.")
+        AlertDialog.Builder(this)
+            .setTitle(if (capsule) "Time capsule (unlocks at 50h)" else "Leave a 10s note for future you")
             .setItems(arrayOf("Record a 10-second voice note", "Record a 10-second video note")) { _, which ->
                 recordingCapsule = capsule
                 if (which == 0) {

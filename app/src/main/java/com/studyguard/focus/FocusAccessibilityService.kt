@@ -48,6 +48,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private data class Reminder(val name: String, val message: String, val imageUrl: String, val emoji: String, val tint: Int)
     private val handler = Handler(Looper.getMainLooper())
     private var card: View? = null
+    private val activeCardOverlays = mutableListOf<View>()
     private var lastPackage = ""
     private var lastGateLaunchAt = 0L
     private var lastReminder = ""
@@ -327,8 +328,7 @@ class FocusAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
             android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
         try {
-            card = root
-            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
+            attachCardOverlay(root, params)
             val pulse = object : Runnable {
                 var open = false
                 override fun run() {
@@ -1029,7 +1029,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_FULLSCREEN,
             android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
-        try { card = panel; (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params) }
+        try { attachCardOverlay(panel, params) }
         catch (_: Exception) { card = null; currentWho = null }
         cardTimeout = Runnable { dismissCard() }.also { handler.postDelayed(it, 120_000L) }
     }
@@ -1158,8 +1158,7 @@ class FocusAccessibilityService : AccessibilityService() {
             android.graphics.PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER; windowAnimations = android.R.style.Animation_Dialog }
         try {
-            card = panel
-            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, params)
+            attachCardOverlay(panel, params)
             val timeout = Runnable { dismissCard() }
             cardTimeout = timeout
             handler.postDelayed(timeout, 14_000)
@@ -1272,8 +1271,7 @@ class FocusAccessibilityService : AccessibilityService() {
             android.graphics.PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
         try {
-            card = root
-            (getSystemService(WINDOW_SERVICE) as WindowManager).addView(root, params)
+            attachCardOverlay(root, params)
             val timeout = Runnable { dismissCard() }
             cardTimeout = timeout
             handler.postDelayed(timeout, 120_000L)
@@ -1306,8 +1304,28 @@ class FocusAccessibilityService : AccessibilityService() {
         setStroke((1 * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
     }
 
+    private fun attachCardOverlay(view: View, params: WindowManager.LayoutParams) {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val stale = activeCardOverlays.toList()
+        activeCardOverlays.clear()
+        card?.let { prev ->
+            if (prev !in stale) {
+                try { wm.removeViewImmediate(prev) } catch (_: Exception) { try { wm.removeView(prev) } catch (_: Exception) { } }
+            }
+        }
+        stale.forEach { prev ->
+            try { wm.removeViewImmediate(prev) } catch (_: Exception) { try { wm.removeView(prev) } catch (_: Exception) { } }
+        }
+        card = view
+        activeCardOverlays.add(view)
+        wm.addView(view, params)
+    }
+
     private fun dismissCard() {
-        val old = card ?: return
+        val old = card
+        val overlays = activeCardOverlays.toList()
+        activeCardOverlays.clear()
+        if (old == null && overlays.isEmpty()) return
         val dismissed = currentWho
         card = null
         currentWho = null
@@ -1320,7 +1338,15 @@ class FocusAccessibilityService : AccessibilityService() {
             companionPlayer = null
             companionAdviceView = null
         }
-        try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(old) } catch (_: Exception) { }
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        old?.let { v ->
+            try { wm.removeViewImmediate(v) } catch (_: Exception) { try { wm.removeView(v) } catch (_: Exception) { } }
+        }
+        overlays.forEach { v ->
+            if (v !== old) {
+                try { wm.removeViewImmediate(v) } catch (_: Exception) { try { wm.removeView(v) } catch (_: Exception) { } }
+            }
+        }
         cardTimeout?.let { handler.removeCallbacks(it) }
         cardTimeout = null
         if (pairAfterCurrentCard && dismissed == "luffy") handler.post { showCard("zoro") }
@@ -1347,12 +1373,13 @@ class FocusAccessibilityService : AccessibilityService() {
         foregroundWatchdog = null
         speech?.stop()
         dismissCard()
+        removeGuideViews()
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         ParentControlClient.finishParentSession(this, true)
         prefs.edit().putBoolean("monitoring", false).putBoolean("strict_blocking", false)
             .putBoolean("pending_lock_reminder", false).putBoolean("session_completion_pending", false)
             .putLong("session_ends_at", 0L).putLong("session_started_at", 0L)
-            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).apply()
+            .putLong("completed_session_end", 0L).putLong("session_completed_start", 0L).commit()
         sendBroadcast(Intent(ACTION_SESSION_CHANGED).setPackage(packageName))
         try {
             startActivity(Intent(this, MainActivity::class.java)
