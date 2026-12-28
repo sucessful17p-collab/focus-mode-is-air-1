@@ -24,6 +24,14 @@ Shinobu chat streams replies live (with token count and tok/s stats), keeps the 
 
 Ollama listens on `127.0.0.1:11434` by default. To allow the phone to reach it, set the Windows user environment variable `OLLAMA_HOST` to `0.0.0.0:11434`, quit and restart Ollama, and allow inbound port `11434` only on the Windows **Private** network profile. Connect the phone and laptop to the same trusted Wi-Fi, use the laptop's current Wi-Fi IPv4 address from `ipconfig`, and keep that port blocked on public networks. If you switch Wi-Fi networks, set the new Windows Wi-Fi profile to **Private** and update the IPv4 address in StudyGuard (note that some public/campus routers enable client isolation, which blocks device-to-device traffic). For faster responses on laptops with integrated GPUs or limited RAM, you can also set `OLLAMA_IGPU_ENABLE=1`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KEEP_ALIVE=30m`, and `OLLAMA_CONTEXT_LENGTH=2048` before running `ollama serve`. Ollama has no built-in login, so do not expose the port beyond your trusted LAN. The Ollama API uses `GET /api/tags`, `POST /api/generate`, and `POST /api/chat`; see [Ollama's API docs](https://github.com/ollama/ollama/blob/main/docs/api/introduction.mdx) and [network configuration FAQ](https://ollama.readthedocs.io/en/faq/#how-can-i-expose-ollama-on-my-network).
 
+## Poneglyph Gate (quiz-gated YouTube) & D-Day
+
+Enable **Poneglyph Gate** on the home screen (requires StudyGuard's accessibility service). When YouTube opens without an active pass:
+- A 5-second pause prompts your intention before unlocking the question.
+- Answer **1 question** from your last studied PDF (or due Error Notebook mistakes) correctly to earn a **5-minute YouTube pass**.
+- A wrong answer shows the **source PDF page snippet** and a **Read 2 minutes in StudyGuard** button (no pass). Three consecutive misses trigger Zoro's warning and return to Home (`GLOBAL_ACTION_HOME`).
+- You can also set a target exam and date to display a **D-Day countdown** (`D-30`, `D-7`, `D-Day!`).
+
 ## Suneung Mode · Exam-Day Simulator
 
 Open **Suneung Mode · Exam-Day Simulator** from the StudyGuard home screen to turn any text-selectable study PDF into a timed, full-dress rehearsal:

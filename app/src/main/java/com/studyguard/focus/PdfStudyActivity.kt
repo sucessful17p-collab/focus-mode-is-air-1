@@ -332,6 +332,23 @@ class PdfStudyActivity : Activity() {
         allExcerpts = found
         val normalQuestions = buildQuestions(found)
         questions.clear(); questions.addAll(normalQuestions)
+        if (normalQuestions.isNotEmpty()) {
+            val pool = org.json.JSONArray()
+            normalQuestions.take(25).forEach { q ->
+                val idx = q.options.indexOf(q.answer).coerceAtLeast(0)
+                val opts = org.json.JSONArray().apply { q.options.forEach { put(it) } }
+                pool.put(
+                    org.json.JSONObject()
+                        .put("pdfName", if (::pdfTitle.isInitialized) pdfTitle else "Recent PDF")
+                        .put("page", q.source.page)
+                        .put("question", q.prompt)
+                        .put("options", opts)
+                        .put("correctIndex", idx)
+                        .put("snippet", q.source.paragraph.take(320))
+                )
+            }
+            getSharedPreferences("poneglyph_gate", MODE_PRIVATE).edit().putString("pool", pool.toString()).apply()
+        }
         runOnUiThread {
             if (isFinishing || !::quizButton.isInitialized) return@runOnUiThread
             quizTextReady = true

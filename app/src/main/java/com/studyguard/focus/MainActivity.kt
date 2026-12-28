@@ -207,6 +207,32 @@ class MainActivity : Activity() {
         @JavascriptInterface fun openSuneungMode() = runOnUiThread {
             startActivity(Intent(this@MainActivity, SuneungExamActivity::class.java))
         }
+        @JavascriptInterface fun getPoneglyphGateStatus(): String {
+            val prefs = getSharedPreferences("poneglyph_gate", MODE_PRIVATE)
+            val passUntil = prefs.getLong("pass_until", 0L)
+            val remainingMin = ((passUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
+            val poolCount = try { JSONArray(prefs.getString("pool", "[]")).length() } catch (_: Exception) { 0 }
+            return JSONObject().put("enabled", prefs.getBoolean("enabled", false))
+                .put("pass_minutes", remainingMin)
+                .put("pool_count", poolCount).toString()
+        }
+        @JavascriptInterface fun setPoneglyphGateEnabled(enabled: Boolean) {
+            getSharedPreferences("poneglyph_gate", MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply()
+            if (enabled && !isFocusServiceEnabled()) runOnUiThread {
+                Toast.makeText(this@MainActivity, "Enable StudyGuard accessibility service so Poneglyph Gate can guard YouTube.", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        @JavascriptInterface fun getExamCountdown(): String {
+            val prefs = getSharedPreferences("suneung", MODE_PRIVATE)
+            return JSONObject().put("name", prefs.getString("dday_name", "").orEmpty())
+                .put("date", prefs.getString("dday_date", "").orEmpty()).toString()
+        }
+        @JavascriptInterface fun saveExamCountdown(name: String, date: String) {
+            getSharedPreferences("suneung", MODE_PRIVATE).edit()
+                .putString("dday_name", name.trim().take(40))
+                .putString("dday_date", date.trim().take(10)).apply()
+        }
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun emergencyExit() = runOnUiThread { completeEmergencyExit() }

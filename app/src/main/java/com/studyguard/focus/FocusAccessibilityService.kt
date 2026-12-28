@@ -49,6 +49,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var card: View? = null
     private var lastPackage = ""
+    private var lastGateLaunchAt = 0L
     private var lastReminder = ""
     private var lastShownAt = 0L
     private var currentWho: String? = null
@@ -133,6 +134,9 @@ class FocusAccessibilityService : AccessibilityService() {
                     val task = intent.getStringExtra("task")?.take(160)?.takeIf { it.isNotBlank() } ?: currentTimetableTask()
                     showCompanionCall(task, true)
                 }
+                PoneglyphGateActivity.ACTION_GATE_HOME -> {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
             }
         }
     }
@@ -150,6 +154,7 @@ class FocusAccessibilityService : AccessibilityService() {
             addAction(ACTION_SESSION_CHANGED)
             addAction(ACTION_COMPANION_SETTINGS)
             addAction(ACTION_COMPANION_CALL)
+            addAction(PoneglyphGateActivity.ACTION_GATE_HOME)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -813,6 +818,17 @@ class FocusAccessibilityService : AccessibilityService() {
             pendingUserAppClickUntil = now + 12_000L
         }
         val youtube = pkg == "com.google.android.youtube" || pkg == "com.google.android.youtube.tv"
+        val gatePrefs = getSharedPreferences("poneglyph_gate", MODE_PRIVATE)
+        if (youtube && gatePrefs.getBoolean("enabled", false)) {
+            val passUntil = gatePrefs.getLong("pass_until", 0L)
+            if (now > passUntil && now - lastGateLaunchAt > 2_000L) {
+                lastGateLaunchAt = now
+                try {
+                    startActivity(Intent(this, PoneglyphGateActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                } catch (_: Exception) { }
+                return
+            }
+        }
         val appChanged = pkg != lastPackage
         if (appChanged) {
             lastPackage = pkg

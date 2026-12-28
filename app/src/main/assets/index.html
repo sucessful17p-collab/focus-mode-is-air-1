@@ -85,6 +85,18 @@ if(window.Android&&Android.openReminderStudio){
   document.getElementById('strictMode').closest('section').before(studio);
 }
 if(window.Android&&Android.openSuneungMode){
+  const gateSec=document.createElement('section');gateSec.className='section';
+  gateSec.innerHTML='<div class="secthead"><h2>Poneglyph Gate &amp; D-Day</h2><small>quiz-gated YouTube + exam countdown</small></div><div class="card"><label class="consent"><input type="checkbox" id="poneglyphGateEnabled"><span>Require 1 correct question from my studied PDF (after a 5s pause) to unlock a 5-minute YouTube pass. 3 wrong answers send me back Home.</span></label><p class="tiny" id="poneglyphGateStatus"></p><hr><label class="tiny" for="ddayName">Target exam</label><input class="goal-input" id="ddayName" maxlength="40" placeholder="JEE Main / NEET / Suneung"><label class="tiny" for="ddayDate">Exam date (YYYY-MM-DD)</label><input class="goal-input" id="ddayDate" type="date"><button class="open" id="saveDdayBtn">Save D-Day</button><p class="tiny" id="ddayBadge"></p></div>';
+  document.getElementById('strictMode').closest('section').before(gateSec);
+  const gateCb=document.getElementById('poneglyphGateEnabled'),gateSt=document.getElementById('poneglyphGateStatus');
+  function refreshGate(){if(!Android.getPoneglyphGateStatus)return;try{const s=JSON.parse(Android.getPoneglyphGateStatus());gateCb.checked=!!s.enabled;gateSt.textContent=(s.enabled?'Gate active':'Gate off')+' · '+s.pool_count+' cached PDF question(s)'+(s.pass_minutes>0?' · '+s.pass_minutes+'m pass active':'')}catch(_){}}
+  gateCb.onchange=()=>{Android.setPoneglyphGateEnabled&&Android.setPoneglyphGateEnabled(gateCb.checked);setTimeout(refreshGate,200)};
+  refreshGate();
+  const dName=document.getElementById('ddayName'),dDate=document.getElementById('ddayDate'),dBadge=document.getElementById('ddayBadge');
+  function drawDday(){const n=dName.value.trim()||'Exam',v=dDate.value.trim();if(!/^\d{4}-\d{2}-\d{2}$/.test(v)){dBadge.textContent='Set an exam date to see your D-Day countdown.';return}const target=new Date(v+'T00:00:00'),now=new Date(),today=new Date(now.getFullYear(),now.getMonth(),now.getDate());const diff=Math.round((target-today)/86400000);dBadge.textContent=diff>0?`D-${diff} · ${n}`:(diff===0?`D-Day! · ${n}`:`D+${Math.abs(diff)} · ${n}`)}
+  if(Android.getExamCountdown){try{const c=JSON.parse(Android.getExamCountdown());dName.value=c.name||'';dDate.value=c.date||'';drawDday()}catch(_){}}
+  document.getElementById('saveDdayBtn').onclick=()=>{Android.saveExamCountdown&&Android.saveExamCountdown(dName.value,dDate.value);drawDday();toast('D-Day saved.')};
+
   const suneung=document.createElement('button');suneung.className='open';suneung.textContent='Suneung Mode · Exam-Day Simulator';
   suneung.onclick=()=>Android.openSuneungMode();
   document.getElementById('strictMode').closest('section').before(suneung);
