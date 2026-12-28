@@ -35,6 +35,7 @@ class ShinobuChatActivity : Activity() {
         const val EXTRA_VIDEO_TRANSCRIPT = "com.studyguard.focus.VIDEO_TRANSCRIPT"
         const val EXTRA_VIDEO_TITLE = "com.studyguard.focus.VIDEO_TITLE"
     }
+    private lateinit var scroll: ScrollView
     private lateinit var transcript: LinearLayout
     private lateinit var input: EditText
     private lateinit var status: TextView
@@ -105,7 +106,7 @@ class ShinobuChatActivity : Activity() {
         avatar.post { positionMouth() }
         root.addView(avatar, LinearLayout.LayoutParams(-1, 0, 4f).apply { bottomMargin = dp(12) })
 
-        val scroll = ScrollView(this).apply { isFillViewport = true; background = rounded(0xCC17141E.toInt(), 18, 0x665C4967) }
+        scroll = ScrollView(this).apply { isFillViewport = true; background = rounded(0xCC17141E.toInt(), 18, 0x665C4967) }
         transcript = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10)) }
         scroll.addView(transcript)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 3f).apply { bottomMargin = dp(8) })
@@ -214,6 +215,8 @@ class ShinobuChatActivity : Activity() {
             var answer: String? = null
             var offlineAnswer = false
             var connection: HttpURLConnection? = null
+            var streamBubble: TextView? = null
+            var lastUiUpdate = 0L
             try {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
                 val endpoint = prefs.getString("endpoint", "").orEmpty().trim()
@@ -229,9 +232,28 @@ class ShinobuChatActivity : Activity() {
                         .put("focus_active", focus.getBoolean("monitoring", false))
                         .put("in_study_screen", focus.getBoolean("study_screen_active", false))
                     val videoInstruction = if (videoTranscript.isNotBlank()) " A timestamped video transcript follows in the user's message. For video questions, answer only from that transcript, cite timestamps where possible, say when it does not contain the answer, and do not invent details." else ""
-                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words.$videoInstruction Supplied app context: $context"
+                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 600 words.$videoInstruction Supplied app context: $context"
                     val userPrompt = if (videoTranscript.isNotBlank()) "$question\n\nTIMESTAMPED VIDEO TRANSCRIPT (caption source):\n$videoTranscript" else question
-                    answer = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), systemPrompt, userPrompt)
+                    val ctxSize = if (videoTranscript.isNotBlank()) 4096 else 1536
+                    answer = OllamaLocal.chatStream(
+                        prefs.getString("ollama_base_url", "").orEmpty(),
+                        prefs.getString("ollama_model", "").orEmpty(),
+                        systemPrompt,
+                        userPrompt,
+                        numPredict = 900,
+                        numCtx = ctxSize,
+                        keepAlive = "30m"
+                    ) { partial ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiUpdate >= 80L) {
+                            lastUiUpdate = now
+                            runOnUiThread {
+                                val bubble = streamBubble ?: addMessage("Shinobu", partial).also { streamBubble = it }
+                                bubble.text = "Shinobu\n$partial"
+                                if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                            }
+                        }
+                    }
                 } else if (endpoint.isBlank()) {
                     answer = localCompanionReply(question)
                     offlineAnswer = answer != null
@@ -245,7 +267,7 @@ class ShinobuChatActivity : Activity() {
                         .put("focus_active", focus.getBoolean("monitoring", false))
                         .put("in_study_screen", focus.getBoolean("study_screen_active", false))
                         .put("self_report", "User explicitly asked Shinobu: ${question.take(800)}")
-                    val body = JSONObject().put("message", "You are Shinobu, a warm, concise study companion. Answer the user's question directly and accurately. For study questions, explain the key reasoning clearly. Use timetable and stats only as supplied; never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 180 words.")
+                    val body = JSONObject().put("message", "You are Shinobu, a warm, concise study companion. Answer the user's question directly and accurately. For study questions, explain the key reasoning clearly. Use timetable and stats only as supplied; never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 600 words.")
                         .put("context", context)
                     val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"; connectTimeout = 12_000; readTimeout = 20_000; doOutput = true
@@ -255,7 +277,7 @@ class ShinobuChatActivity : Activity() {
                     connection = conn
                     conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                     if (conn.responseCode in 200..299) {
-                        answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(1600).ifBlank { null }
+                        answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(5000).ifBlank { null }
                     } else throw IllegalStateException("AI backend returned HTTP ${conn.responseCode}.")
                 }
             } catch (e: Exception) {
@@ -267,7 +289,9 @@ class ShinobuChatActivity : Activity() {
             runOnUiThread {
                 val reply = answer
                 if (reply != null) {
-                    addMessage("Shinobu", reply)
+                    val bubble = streamBubble
+                    if (bubble != null) bubble.text = "Shinobu\n$reply" else addMessage("Shinobu", reply)
+                    if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
                     status.text = when {
                         offlineAnswer -> "Offline study guide · no AI backend request was made."
                         getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false) -> "Answered by Ollama on your laptop · voice is spoken on this phone."
@@ -311,7 +335,8 @@ class ShinobuChatActivity : Activity() {
 
     private fun speak(text: String) {
         if (ttsReady) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
+            val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1000)
+            tts?.speak(text.take(maxLen), TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
         } else status.text = "Answer ready. Text-to-speech is unavailable on this device."
     }
 
@@ -342,12 +367,14 @@ class ShinobuChatActivity : Activity() {
         if (::mouth.isInitialized) { mouth.scaleY = 0.5f; mouth.scaleX = 1f; mouth.alpha = 0.12f; avatar.scaleY = 1f }
     }
 
-    private fun addMessage(who: String, text: String) {
+    private fun addMessage(who: String, text: String): TextView {
         val bubble = TextView(this).apply {
             this.text = "$who\n$text"; setTextColor(Color.WHITE); textSize = 15f
             setPadding(dp(12), dp(9), dp(12), dp(9)); background = rounded(if (who == "You") 0xFF463553.toInt() else 0xFF2A2432.toInt(), 14, 0xFF695578.toInt())
         }
         transcript.addView(bubble, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        return bubble
     }
 
     private fun companionStats(): JSONObject {
