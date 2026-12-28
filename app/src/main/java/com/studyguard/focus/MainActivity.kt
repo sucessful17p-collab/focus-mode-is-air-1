@@ -211,10 +211,14 @@ class MainActivity : Activity() {
             val prefs = getSharedPreferences("poneglyph_gate", MODE_PRIVATE)
             val passUntil = prefs.getLong("pass_until", 0L)
             val remainingMin = ((passUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
-            val poolCount = try { JSONArray(prefs.getString("pool", "[]")).length() } catch (_: Exception) { 0 }
+            val sum = PoneglyphEngine.summary(this@MainActivity)
             return JSONObject().put("enabled", prefs.getBoolean("enabled", false))
                 .put("pass_minutes", remainingMin)
-                .put("pool_count", poolCount).toString()
+                .put("pool_count", sum.trackedCount)
+                .put("avg_mastery", sum.avgMasteryPct)
+                .put("avg_recall", sum.avgRecallPct)
+                .put("at_risk", sum.atRiskCount)
+                .put("weakest", sum.weakestLabel).toString()
         }
         @JavascriptInterface fun setPoneglyphGateEnabled(enabled: Boolean) {
             getSharedPreferences("poneglyph_gate", MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply()
@@ -232,6 +236,23 @@ class MainActivity : Activity() {
             getSharedPreferences("suneung", MODE_PRIVATE).edit()
                 .putString("dday_name", name.trim().take(40))
                 .putString("dday_date", date.trim().take(10)).apply()
+        }
+        @JavascriptInterface fun openSleepReview(mode: String) = runOnUiThread {
+            startActivity(
+                Intent(this@MainActivity, SleepReviewActivity::class.java)
+                    .putExtra(SleepReviewActivity.EXTRA_MODE, mode)
+            )
+        }
+        @JavascriptInterface fun getSleepSettings(): String {
+            val prefs = getSharedPreferences("sleep_loop", MODE_PRIVATE)
+            return JSONObject().put("bedtime", prefs.getString("bedtime", "22:30").orEmpty())
+                .put("auto_morning", prefs.getBoolean("auto_morning", true))
+                .put("morning_pending", prefs.getBoolean("morning_pending", false)).toString()
+        }
+        @JavascriptInterface fun saveSleepSettings(bedtime: String, autoMorning: Boolean) {
+            getSharedPreferences("sleep_loop", MODE_PRIVATE).edit()
+                .putString("bedtime", bedtime.trim().take(5))
+                .putBoolean("auto_morning", autoMorning).apply()
         }
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }

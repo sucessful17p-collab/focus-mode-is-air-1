@@ -112,9 +112,11 @@ class PoneglyphGateActivity : Activity() {
         val optsArr = qObj.optJSONArray("options") ?: JSONArray()
         val correctIdx = qObj.optInt("correctIndex", 0)
         val snippet = qObj.optString("snippet", qObj.optString("explanation", ""))
+        val recallPct = (PoneglyphEngine.recallProbability(qObj) * 100.0).toInt().coerceIn(1, 100)
+        val masteryPct = (qObj.optDouble("mastery", 0.35) * 100.0).toInt().coerceIn(1, 100)
 
         box.addView(TextView(this).apply {
-            text = "Source: $pdfName · Page $page"
+            text = "Source: $pdfName · Page $page · Recall $recallPct% · Mastery $masteryPct%"
             setTextColor(0xFFB8A9C6.toInt())
             textSize = 12f
             setPadding(0, 0, 0, dp(6))
@@ -156,6 +158,7 @@ class PoneglyphGateActivity : Activity() {
                     if (!pauseFinished) return@setOnClickListener
                     optionButtons.forEach { it.isEnabled = false }
                     if (i == correctIdx) {
+                        PoneglyphEngine.recordOutcome(this@PoneglyphGateActivity, qObj, true)
                         val passUntil = System.currentTimeMillis() + 5 * 60_000L
                         gatePrefs.edit()
                             .putLong("pass_until", passUntil)
@@ -164,6 +167,7 @@ class PoneglyphGateActivity : Activity() {
                         Toast.makeText(this@PoneglyphGateActivity, "Correct! 5-minute YouTube pass unlocked.", Toast.LENGTH_LONG).show()
                         finish()
                     } else {
+                        PoneglyphEngine.recordOutcome(this@PoneglyphGateActivity, qObj, false)
                         val nextFails = gatePrefs.getInt("fail_streak", 0) + 1
                         if (nextFails >= 3) {
                             gatePrefs.edit().putInt("fail_streak", 0).apply()
@@ -204,28 +208,7 @@ class PoneglyphGateActivity : Activity() {
         }.start()
     }
 
-    private fun pickGateQuestion(): JSONObject? {
-        // 1. Prefer due mistakes from Error Notebook if any exist
-        val suneungRaw = getSharedPreferences("suneung", MODE_PRIVATE).getString("error_notebook", "[]").orEmpty()
-        try {
-            val errArr = JSONArray(suneungRaw)
-            val now = System.currentTimeMillis()
-            val due = (0 until errArr.length()).mapNotNull { errArr.optJSONObject(it) }
-                .filter { it.optLong("nextReviewAt", 0L) <= now && (it.optJSONArray("options")?.length() ?: 0) >= 4 }
-            if (due.isNotEmpty()) return due.random()
-        } catch (_: Exception) { }
-
-        // 2. Otherwise pick from last studied PDF question pool
-        val poolRaw = getSharedPreferences("poneglyph_gate", MODE_PRIVATE).getString("pool", "[]").orEmpty()
-        return try {
-            val arr = JSONArray(poolRaw)
-            val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { (it.optJSONArray("options")?.length() ?: 0) >= 4 }
-            if (list.isEmpty()) null else list.random()
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun pickGateQuestion(): JSONObject? = PoneglyphEngine.pickNextQuestion(this)
 
     private fun openStudyGuard() {
         startActivity(

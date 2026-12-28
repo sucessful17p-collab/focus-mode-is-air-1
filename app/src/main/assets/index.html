@@ -89,7 +89,7 @@ if(window.Android&&Android.openSuneungMode){
   gateSec.innerHTML='<div class="secthead"><h2>Poneglyph Gate &amp; D-Day</h2><small>quiz-gated YouTube + exam countdown</small></div><div class="card"><label class="consent"><input type="checkbox" id="poneglyphGateEnabled"><span>Require 1 correct question from my studied PDF (after a 5s pause) to unlock a 5-minute YouTube pass. 3 wrong answers send me back Home.</span></label><p class="tiny" id="poneglyphGateStatus"></p><hr><label class="tiny" for="ddayName">Target exam</label><input class="goal-input" id="ddayName" maxlength="40" placeholder="JEE Main / NEET / Suneung"><label class="tiny" for="ddayDate">Exam date (YYYY-MM-DD)</label><input class="goal-input" id="ddayDate" type="date"><button class="open" id="saveDdayBtn">Save D-Day</button><p class="tiny" id="ddayBadge"></p></div>';
   document.getElementById('strictMode').closest('section').before(gateSec);
   const gateCb=document.getElementById('poneglyphGateEnabled'),gateSt=document.getElementById('poneglyphGateStatus');
-  function refreshGate(){if(!Android.getPoneglyphGateStatus)return;try{const s=JSON.parse(Android.getPoneglyphGateStatus());gateCb.checked=!!s.enabled;gateSt.textContent=(s.enabled?'Gate active':'Gate off')+' · '+s.pool_count+' cached PDF question(s)'+(s.pass_minutes>0?' · '+s.pass_minutes+'m pass active':'')}catch(_){}}
+  function refreshGate(){if(!Android.getPoneglyphGateStatus)return;try{const s=JSON.parse(Android.getPoneglyphGateStatus());gateCb.checked=!!s.enabled;const engineInfo=s.pool_count>0?` · Mastery ${s.avg_mastery}% · Recall ${s.avg_recall}% · ${s.at_risk} fading (Weakest: ${s.weakest})`:'';gateSt.textContent=(s.enabled?'Gate active':'Gate off')+' · '+s.pool_count+' tracked concept(s)'+engineInfo+(s.pass_minutes>0?' · '+s.pass_minutes+'m pass active':'')}catch(_){}}
   gateCb.onchange=()=>{Android.setPoneglyphGateEnabled&&Android.setPoneglyphGateEnabled(gateCb.checked);setTimeout(refreshGate,200)};
   refreshGate();
   const dName=document.getElementById('ddayName'),dDate=document.getElementById('ddayDate'),dBadge=document.getElementById('ddayBadge');
@@ -100,6 +100,18 @@ if(window.Android&&Android.openSuneungMode){
   const suneung=document.createElement('button');suneung.className='open';suneung.textContent='Suneung Mode · Exam-Day Simulator';
   suneung.onclick=()=>Android.openSuneungMode();
   document.getElementById('strictMode').closest('section').before(suneung);
+
+  if(Android.openSleepReview){
+    const sleepSec=document.createElement('section');sleepSec.className='section';
+    sleepSec.innerHTML='<div class="secthead"><h2>Sleep Consolidation &amp; Power Nap</h2><small>review → sleep → wake recall</small></div><div class="card"><label class="tiny" for="bedtimeInput">Target bedtime (HH:MM)</label><input class="goal-input" id="bedtimeInput" type="time" value="22:30"><label class="consent"><input type="checkbox" id="autoMorning" checked><span>Auto-launch 3-question Morning Recall on wake after Bedtime Review (4h+ sleep).</span></label><button class="open" id="saveSleepBtn">Save Sleep Settings</button><hr><button class="open" id="bedtimeBtn">Bedtime Review (3 min · 3 weakest Qs)</button><button class="open" id="morningBtn">Morning Recall (3 fresh Qs)</button><button class="open" id="napBtn">10-Min Power Nap Timer</button><p class="tiny" id="sleepStatus"></p></div>';
+    document.getElementById('strictMode').closest('section').before(sleepSec);
+    const bt=document.getElementById('bedtimeInput'),am=document.getElementById('autoMorning'),ss=document.getElementById('sleepStatus');
+    if(Android.getSleepSettings){try{const s=JSON.parse(Android.getSleepSettings());bt.value=s.bedtime||'22:30';am.checked=!!s.auto_morning;if(s.morning_pending)ss.textContent='Morning Recall pending — ready when you wake!'}catch(_){}}
+    document.getElementById('saveSleepBtn').onclick=()=>{Android.saveSleepSettings&&Android.saveSleepSettings(bt.value,am.checked);toast('Sleep settings saved.')};
+    document.getElementById('bedtimeBtn').onclick=()=>Android.openSleepReview('bedtime');
+    document.getElementById('morningBtn').onclick=()=>Android.openSleepReview('morning');
+    document.getElementById('napBtn').onclick=()=>Android.openSleepReview('nap');
+  }
 }
 window.setStrictMode=function(enabled){
   if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){

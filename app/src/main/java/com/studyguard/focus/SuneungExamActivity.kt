@@ -667,12 +667,23 @@ class SuneungExamActivity : Activity() {
         val wrongItems = ArrayList<Int>()
         for (i in questions.indices) {
             val c = chosenAnswers[i]
+            val q = questions[i]
+            val optsArr = JSONArray().apply { q.options.forEach { put(it) } }
+            val qJson = JSONObject()
+                .put("id", q.id)
+                .put("pdfName", selectedPdfName)
+                .put("page", q.page)
+                .put("question", q.prompt)
+                .put("options", optsArr)
+                .put("correctIndex", q.correctIndex)
+                .put("snippet", q.explanation)
+            PoneglyphEngine.recordOutcome(this, qJson, c == q.correctIndex)
             when {
                 c < 0 -> {
                     skipped++
                     wrongItems.add(i)
                 }
-                c == questions[i].correctIndex -> correct++
+                c == q.correctIndex -> correct++
                 else -> {
                     wrong++
                     wrongItems.add(i)
@@ -903,6 +914,10 @@ class SuneungExamActivity : Activity() {
             reps++
         }
         ef = max(1.3, ef + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02)))
+        val daysLeft = PoneglyphEngine.daysUntilExam(this)
+        if (daysLeft != null && daysLeft >= 0) {
+            interval = interval.coerceAtMost(PoneglyphEngine.optimalGapDays(daysLeft))
+        }
         val nextAt = System.currentTimeMillis() + interval * 86_400_000L
 
         val all = loadErrorNotebook().toMutableList()

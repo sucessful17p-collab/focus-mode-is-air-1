@@ -123,6 +123,20 @@ class FocusAccessibilityService : AccessibilityService() {
                     val prefs = getSharedPreferences("focus", MODE_PRIVATE)
                     val foreground = rootInActiveWindow?.packageName?.toString()
                     if (prefs.getBoolean("monitoring", false) && foreground != null) trackApp(foreground, System.currentTimeMillis(), false)
+                    val sleepPrefs = getSharedPreferences("sleep_loop", MODE_PRIVATE)
+                    if (sleepPrefs.getBoolean("auto_morning", true) && sleepPrefs.getBoolean("morning_pending", false)) {
+                        val doneAt = sleepPrefs.getLong("bedtime_done_at", 0L)
+                        if (System.currentTimeMillis() - doneAt >= 4 * 3_600_000L) {
+                            sleepPrefs.edit().putBoolean("morning_pending", false).apply()
+                            try {
+                                startActivity(
+                                    Intent(this@FocusAccessibilityService, SleepReviewActivity::class.java)
+                                        .putExtra(SleepReviewActivity.EXTRA_MODE, SleepReviewActivity.MODE_MORNING)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                )
+                            } catch (_: Exception) { }
+                        }
+                    }
                     scheduleCompanionCheck()
                 }
                 ACTION_COMPANION_SETTINGS -> {

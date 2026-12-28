@@ -97,6 +97,46 @@ object PoneglyphEngine {
         saveMap(context, map)
     }
 
+    fun daysUntilExam(context: Context): Int? {
+        val dateStr = context.getSharedPreferences("suneung", Context.MODE_PRIVATE)
+            .getString("dday_date", "").orEmpty().trim()
+        if (!dateStr.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return null
+        return try {
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val target = sdf.parse(dateStr)?.time ?: return null
+            val now = System.currentTimeMillis()
+            ((target - now) / 86_400_000L).toInt()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun optimalGapDays(daysUntilExam: Int): Int = when {
+        daysUntilExam <= 7 -> 1
+        daysUntilExam <= 30 -> 3
+        daysUntilExam <= 90 -> 7
+        else -> 14
+    }
+
+    fun pickWeakestQuestions(
+        context: Context,
+        count: Int = 3,
+        excludeIds: Set<String> = emptySet(),
+        preferPdfs: Set<String> = emptySet()
+    ): List<JSONObject> {
+        syncFromLegacyStores(context)
+        val valid = loadMap(context).values.filter { (it.optJSONArray("options")?.length() ?: 0) >= 4 }
+        if (valid.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        val sorted = valid.sortedBy { item ->
+            val base = recallProbability(item, now) * 0.75 + item.optDouble("mastery", 0.35) * 0.25
+            val pdfBoost = if (preferPdfs.isNotEmpty() && item.optString("pdfName") in preferPdfs) -0.15 else 0.0
+            val excludePenalty = if (item.optString("id") in excludeIds) 0.50 else 0.0
+            base + pdfBoost + excludePenalty
+        }
+        return sorted.take(count)
+    }
+
     fun pickNextQuestion(context: Context): JSONObject? {
         syncFromLegacyStores(context)
         val map = loadMap(context)

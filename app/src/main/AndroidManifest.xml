@@ -30,6 +30,7 @@
         <activity android:name=".ShinobuChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".SuneungExamActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".PoneglyphGateActivity" android:exported="false" android:excludeFromRecents="true" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".SleepReviewActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <service
             android:name=".FocusAccessibilityService"
             android:label="StudyGuard focus reminders"
