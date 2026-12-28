@@ -197,9 +197,9 @@ class SuneungExamActivity : Activity() {
             val uri = selectedPdfUri
             if (uri == null) {
                 Toast.makeText(this, "Choose a PDF first.", Toast.LENGTH_SHORT).show()
-                return@actionButton
+            } else {
+                prepareAndStartExam(uri, statusBox)
             }
-            prepareAndStartExam(uri, statusBox)
         }
         box.addView(startBtn, lpMarginBottom(14))
 
@@ -713,7 +713,7 @@ class SuneungExamActivity : Activity() {
             existing[q.id] = entry
         }
         val out = JSONArray()
-        existing.values.takeLast(200).forEach { out.put(it) }
+        existing.values.toList().takeLast(200).forEach { out.put(it) }
         getSharedPreferences("suneung", MODE_PRIVATE).edit().putString("error_notebook", out.toString()).apply()
     }
 
