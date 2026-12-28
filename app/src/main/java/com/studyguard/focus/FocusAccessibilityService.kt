@@ -864,7 +864,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 ("reel" in sourceId && ("player" in sourceId || "view" in sourceId))
             val reminder = when {
                 shortsPlayer -> "kanao"
-                looksLikeVideo(labels) -> "shinobu"
+                looksLikeVideo(labels) -> "kanao"
                 else -> return
             }
             maybeShow(reminder, now)
