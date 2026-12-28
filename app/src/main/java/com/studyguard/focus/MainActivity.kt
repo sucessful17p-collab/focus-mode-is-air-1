@@ -254,6 +254,42 @@ class MainActivity : Activity() {
                 .putString("bedtime", bedtime.trim().take(5))
                 .putBoolean("auto_morning", autoMorning).apply()
         }
+        @JavascriptInterface fun openActiveLearning(mode: String) = runOnUiThread {
+            startActivity(
+                Intent(this@MainActivity, ActiveLearningActivity::class.java)
+                    .putExtra(ActiveLearningActivity.EXTRA_MODE, mode)
+            )
+        }
+        @JavascriptInterface fun getInterruptionLedger(): String {
+            val prefs = getSharedPreferences("analytics", MODE_PRIVATE)
+            val cost = prefs.getInt("debt_cost_minutes", 23)
+            val daily = try { JSONObject(prefs.getString("daily", "{}")) } catch (_: Exception) { JSONObject() }
+            val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val todayObj = daily.optJSONObject(todayKey)
+            val todayInt = todayObj?.optInt("interruptions", 0) ?: 0
+            val todayDebt = todayObj?.optInt("focusDebtMinutes", 0) ?: 0
+            var weekDebt = 0
+            var weekInt = 0
+            val cal = java.util.Calendar.getInstance()
+            val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            for (i in 0 until 7) {
+                val obj = daily.optJSONObject(fmt.format(cal.time))
+                if (obj != null) {
+                    weekInt += obj.optInt("interruptions", 0)
+                    weekDebt += obj.optInt("focusDebtMinutes", 0)
+                }
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            }
+            return JSONObject().put("cost", cost)
+                .put("today_interruptions", todayInt)
+                .put("today_debt_min", todayDebt)
+                .put("week_interruptions", weekInt)
+                .put("week_debt_min", weekDebt).toString()
+        }
+        @JavascriptInterface fun setFocusDebtCost(minutes: Int) {
+            getSharedPreferences("analytics", MODE_PRIVATE).edit()
+                .putInt("debt_cost_minutes", minutes.coerceIn(5, 30)).apply()
+        }
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun emergencyExit() = runOnUiThread { completeEmergencyExit() }

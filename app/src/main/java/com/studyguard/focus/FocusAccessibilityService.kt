@@ -884,6 +884,7 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         if (!strict && now > pendingUserAppClickUntil) return
         pendingUserAppClickUntil = 0L
+        recordInterruptionDebt(now)
         showOtherAppReminder()
     }
 
@@ -973,6 +974,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val apps = day.optJSONObject("apps") ?: JSONObject()
         apps.put(pkg, apps.optLong(pkg, 0L) + elapsed)
         day.put("apps", apps)
+        all.put(dayKey, day)
+        pruneAnalytics(all, dayKey)
+        prefs.edit().putString("daily", all.toString()).apply()
+    }
+
+    private fun recordInterruptionDebt(now: Long) {
+        val prefs = getSharedPreferences("analytics", MODE_PRIVATE)
+        val costMin = prefs.getInt("debt_cost_minutes", 23).coerceIn(5, 30)
+        val dayKey = analyticsDay(now)
+        val all = try { JSONObject(prefs.getString("daily", "{}")) } catch (_: Exception) { JSONObject() }
+        val day = all.optJSONObject(dayKey) ?: JSONObject()
+        day.put("interruptions", day.optInt("interruptions", 0) + 1)
+        day.put("focusDebtMinutes", day.optInt("focusDebtMinutes", 0) + costMin)
         all.put(dayKey, day)
         pruneAnalytics(all, dayKey)
         prefs.edit().putString("daily", all.toString()).apply()

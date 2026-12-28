@@ -33,6 +33,13 @@ Enable **Poneglyph Gate** on the home screen (requires StudyGuard's accessibilit
 - A wrong answer lowers its half-life, shows the **source PDF page snippet**, and offers **Read 2 minutes in StudyGuard** (no pass). Three consecutive misses trigger Zoro's warning and return to Home (`GLOBAL_ACTION_HOME`).
 - You can also set a target exam and date to display a **D-Day countdown** (`D-30`, `D-7`, `D-Day!`).
 
+## Active Learning Loops & Interruption Ledger
+
+- **Adaptive Fading Scaffold:** Automatically adapts to your `PoneglyphEngine` mastery — **Worked** (`<50%`, full 3-step solution + *"Why did Step 2 work?"*), **Faded** (`50–79%`, last step blank), or **Problem** (`≥80%`, pure retrieval).
+- **The Sketch Loop:** 30-second drawing canvas saved locally as PNGs (`filesDir/sketches/`), with visual retrieval review (*"What concept does this represent?"*).
+- **Teach Luffy (Voice Feynman):** Luffy asks a question via TTS; you explain it out loud via Android `SpeechRecognizer` (or text), and Ollama/local scoring reports coverage % and missing concepts.
+- **Interruption Ledger (Focus Debt):** Tracks app-switch interruptions during focus sessions and prices each distraction (configurable `23`, `15`, or `5` min) to show daily and 7-day Focus Debt.
+
 ## Sleep Consolidation, D-Day Spacing & Power Nap
 
 - **Bedtime Review & Morning Recall:** Complete a 3-minute, 3-question **Bedtime Review** of your weakest `PoneglyphEngine` concepts before sleep; on unlock after 4+ hours of sleep (or manually via **Morning Recall**), StudyGuard serves 3 fresh items from those same concepts/PDFs to lock in overnight consolidation.

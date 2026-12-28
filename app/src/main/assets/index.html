@@ -112,6 +112,18 @@ if(window.Android&&Android.openSuneungMode){
     document.getElementById('morningBtn').onclick=()=>Android.openSleepReview('morning');
     document.getElementById('napBtn').onclick=()=>Android.openSleepReview('nap');
   }
+  if(Android.openActiveLearning){
+    const actSec=document.createElement('section');actSec.className='section';
+    actSec.innerHTML='<div class="secthead"><h2>Active Learning Loops</h2><small>scaffold · sketch · voice feynman</small></div><div class="card"><button class="open" id="scaffoldBtn">Adaptive Fading Scaffold (Worked → Faded → Problem)</button><button class="open" id="sketchBtn">The Sketch Loop (30s Draw &amp; Review)</button><button class="open" id="luffyVoiceBtn">Teach Luffy (Voice Feynman)</button><hr><h3>Interruption Ledger (Focus Debt)</h3><p class="tiny" id="ledgerStats">Loading focus debt…</p><label class="tiny" for="debtCostSel">Resume cost per interruption</label><select class="goal-input" id="debtCostSel"><option value="23">23 min (Gloria Mark default)</option><option value="15">15 min</option><option value="5">5 min</option></select></div>';
+    document.getElementById('strictMode').closest('section').before(actSec);
+    document.getElementById('scaffoldBtn').onclick=()=>Android.openActiveLearning('scaffold');
+    document.getElementById('sketchBtn').onclick=()=>Android.openActiveLearning('sketch');
+    document.getElementById('luffyVoiceBtn').onclick=()=>Android.openActiveLearning('luffy');
+    const lStats=document.getElementById('ledgerStats'),dSel=document.getElementById('debtCostSel');
+    function drawLedger(){if(!Android.getInterruptionLedger)return;try{const l=JSON.parse(Android.getInterruptionLedger());dSel.value=String(l.cost||23);lStats.textContent=`Today: ${l.today_interruptions} interruption(s) · ${l.today_debt_min} min lost | 7-day Focus Debt: ${l.week_debt_min} min (${l.week_interruptions} switches)`}catch(_){}}
+    dSel.onchange=()=>{Android.setFocusDebtCost&&Android.setFocusDebtCost(Number(dSel.value));drawLedger()};
+    drawLedger();
+  }
 }
 window.setStrictMode=function(enabled){
   if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){
