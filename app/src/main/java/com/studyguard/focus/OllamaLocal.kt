@@ -34,6 +34,60 @@ object OllamaLocal {
         return model
     }
 
+    fun listModels(baseUrl: String): List<String> {
+        val safeBase = normalizeBaseUrl(baseUrl)
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL("$safeBase/api/tags").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 8_000
+                instanceFollowRedirects = false
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText().take(200_000) }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("Ollama returned HTTP $code${if (body.isBlank()) "." else ": ${body.take(200)}"}")
+            }
+            val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
+            val names = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                if (name.isNotEmpty()) names.add(name)
+            }
+            return names.distinct().sorted()
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    fun prewarm(baseUrl: String, modelName: String, keepAlive: String = "30m") {
+        val safeBase = try { normalizeBaseUrl(baseUrl) } catch (_: Exception) { return }
+        val model = try { normalizeModel(modelName) } catch (_: Exception) { return }
+        var connection: HttpURLConnection? = null
+        try {
+            val payload = JSONObject()
+                .put("model", model)
+                .put("prompt", "")
+                .put("stream", false)
+                .put("keep_alive", keepAlive)
+            connection = (URL("$safeBase/api/generate").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3_000
+                readTimeout = 60_000
+                doOutput = true
+                instanceFollowRedirects = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            connection.inputStream.use { it.readBytes() }
+        } catch (_: Exception) {
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     fun chat(
         baseUrl: String,
         modelName: String,
@@ -43,7 +97,8 @@ object OllamaLocal {
         numCtx: Int? = null,
         keepAlive: String = "30m"
     ): String {
-        val (connection, _) = openChat(baseUrl, modelName, systemPrompt, userPrompt, stream = false, numPredict, numCtx, keepAlive)
+        val messages = listOf("system" to systemPrompt.take(6000), "user" to userPrompt.take(30_000))
+        val connection = openChat(baseUrl, modelName, messages, stream = false, numPredict, numCtx, keepAlive)
         try {
             val response = connection.inputStream.bufferedReader().use { reader ->
                 val out = StringBuilder()
@@ -70,9 +125,19 @@ object OllamaLocal {
         numPredict: Int = 900,
         numCtx: Int? = null,
         keepAlive: String = "30m",
+        history: List<Pair<String, String>> = emptyList(),
+        onConnection: ((HttpURLConnection) -> Unit)? = null,
         onProgress: (String) -> Unit
     ): String {
-        val (connection, _) = openChat(baseUrl, modelName, systemPrompt, userPrompt, stream = true, numPredict, numCtx, keepAlive)
+        val messages = ArrayList<Pair<String, String>>(history.size + 2)
+        messages.add("system" to systemPrompt.take(6000))
+        history.forEach { (role, content) ->
+            val trimmed = content.trim()
+            if (trimmed.isNotEmpty()) messages.add(role to trimmed.take(4000))
+        }
+        messages.add("user" to userPrompt.take(30_000))
+        val connection = openChat(baseUrl, modelName, messages, stream = true, numPredict, numCtx, keepAlive)
+        onConnection?.invoke(connection)
         try {
             val out = StringBuilder()
             connection.inputStream.bufferedReader().use { reader ->
@@ -80,6 +145,8 @@ object OllamaLocal {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
                     val obj = JSONObject(line)
+                    val err = obj.optString("error")
+                    if (err.isNotBlank()) throw IllegalStateException("Ollama error: $err")
                     val delta = obj.optJSONObject("message")?.optString("content").orEmpty()
                     if (delta.isNotEmpty()) {
                         val remaining = 6000 - out.length
@@ -99,25 +166,26 @@ object OllamaLocal {
     private fun openChat(
         baseUrl: String,
         modelName: String,
-        systemPrompt: String,
-        userPrompt: String,
+        messages: List<Pair<String, String>>,
         stream: Boolean,
         numPredict: Int,
         numCtx: Int?,
         keepAlive: String
-    ): Pair<HttpURLConnection, String> {
+    ): HttpURLConnection {
         val safeBase = normalizeBaseUrl(baseUrl)
         val model = normalizeModel(modelName)
-        val resolvedCtx = numCtx ?: if (systemPrompt.length + userPrompt.length > 4000) 4096 else 1536
-        val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", systemPrompt.take(6000)))
-            .put(JSONObject().put("role", "user").put("content", userPrompt.take(30_000)))
+        val totalChars = messages.sumOf { it.second.length }
+        val resolvedCtx = numCtx ?: if (totalChars > 4000) 4096 else 1536
+        val jsonMessages = JSONArray()
+        messages.forEach { (role, content) ->
+            jsonMessages.put(JSONObject().put("role", role).put("content", content))
+        }
         val options = JSONObject()
             .put("num_predict", numPredict.coerceIn(32, 2048))
             .put("num_ctx", resolvedCtx.coerceIn(512, 8192))
         val body = JSONObject()
             .put("model", model)
-            .put("messages", messages)
+            .put("messages", jsonMessages)
             .put("stream", stream)
             .put("keep_alive", keepAlive)
             .put("options", options)
@@ -136,7 +204,7 @@ object OllamaLocal {
                 val detail = try { connection.errorStream?.bufferedReader()?.use { it.readText().take(400) }.orEmpty() } catch (_: Exception) { "" }
                 throw IllegalStateException("Ollama returned HTTP $responseCode${if (detail.isBlank()) "." else ": $detail"}")
             }
-            return connection to safeBase
+            return connection
         } catch (e: Exception) {
             connection.disconnect()
             throw e

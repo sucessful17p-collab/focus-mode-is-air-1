@@ -12,6 +12,11 @@ import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -42,9 +47,17 @@ class ShinobuChatActivity : Activity() {
     private lateinit var mouth: View
     private lateinit var portrait: ImageView
     private lateinit var avatar: FrameLayout
+    private lateinit var sendButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var muteButton: Button
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var listening = false
+    private var voiceMuted = false
+    @Volatile private var inFlight = false
+    @Volatile private var cancelledByUser = false
+    @Volatile private var activeConnection: HttpURLConnection? = null
+    private val chatHistory = ArrayList<Pair<String, String>>()
     private var videoTranscript = ""
     private val voiceRequest = 781
     private val micPermissionRequest = 782
@@ -76,6 +89,12 @@ class ShinobuChatActivity : Activity() {
             }
         } else {
             addMessage("Shinobu", "Hello! Ask me about your timetable, focus progress, or a study question. You can type, or tap Talk to use Android speech recognition. I only listen after you ask me to.")
+        }
+        val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
+        if (companionPrefs.getBoolean("ollama_enabled", false)) {
+            val base = companionPrefs.getString("ollama_base_url", "").orEmpty()
+            val model = companionPrefs.getString("ollama_model", "").orEmpty()
+            Thread { OllamaLocal.prewarm(base, model) }.apply { name = "StudyGuard-Ollama-Prewarm"; isDaemon = true; start() }
         }
     }
 
@@ -120,8 +139,13 @@ class ShinobuChatActivity : Activity() {
         }
         root.addView(input, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Button(this).apply { text = "Talk"; isAllCaps = false; setOnClickListener { startVoiceInput() } }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(5) })
-        actions.addView(Button(this).apply { text = "Send"; isAllCaps = false; setOnClickListener { sendQuestion() } }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(5) })
+        actions.addView(Button(this).apply { text = "Talk"; isAllCaps = false; setOnClickListener { startVoiceInput() } }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(4) })
+        sendButton = Button(this).apply { text = "Send"; isAllCaps = false; setOnClickListener { sendQuestion() } }
+        actions.addView(sendButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
+        stopButton = Button(this).apply { text = "Stop"; isAllCaps = false; visibility = View.GONE; setOnClickListener { stopGeneration() } }
+        actions.addView(stopButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
+        muteButton = Button(this).apply { text = "Voice on"; isAllCaps = false; setOnClickListener { toggleMute() } }
+        actions.addView(muteButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
         root.addView(actions, LinearLayout.LayoutParams(-1, dp(50)))
         root.addView(Button(this).apply {
             text = "Close · return to my study app"; isAllCaps = false
@@ -204,13 +228,48 @@ class ShinobuChatActivity : Activity() {
         }
     }
 
+    private fun setSending(sending: Boolean) {
+        inFlight = sending
+        sendButton.isEnabled = !sending
+        stopButton.visibility = if (sending) View.VISIBLE else View.GONE
+    }
+
+    private fun stopGeneration() {
+        cancelledByUser = true
+        val conn = activeConnection
+        activeConnection = null
+        Thread { try { conn?.disconnect() } catch (_: Exception) { } }.apply { isDaemon = true; start() }
+        tts?.stop()
+        stopLips()
+        status.text = "Stopped."
+    }
+
+    private fun toggleMute() {
+        voiceMuted = !voiceMuted
+        if (voiceMuted) {
+            tts?.stop()
+            stopLips()
+        }
+        muteButton.text = if (voiceMuted) "Muted" else "Voice on"
+    }
+
+    private fun trimHistory() {
+        while (chatHistory.size > 12) chatHistory.removeAt(0)
+        while (chatHistory.isNotEmpty() && chatHistory.first().first != "user") chatHistory.removeAt(0)
+    }
+
     private fun sendQuestion() {
+        if (inFlight) return
         val question = input.text.toString().trim().take(1200)
         if (question.isBlank()) { input.error = "Write a question first"; return }
         input.text.clear()
         addMessage("You", question)
+        cancelledByUser = false
+        setSending(true)
         status.text = "Shinobu is thinking…"
         statusText = "Could not reach your AI backend. Check the HTTPS URL and connection, then try again."
+        val historySnapshot = synchronized(chatHistory) { chatHistory.toList() }
+        val streamText = StringBuilder()
         Thread {
             var answer: String? = null
             var offlineAnswer = false
@@ -231,10 +290,11 @@ class ShinobuChatActivity : Activity() {
                         .put("stats", companionStats())
                         .put("focus_active", focus.getBoolean("monitoring", false))
                         .put("in_study_screen", focus.getBoolean("study_screen_active", false))
-                    val videoInstruction = if (videoTranscript.isNotBlank()) " A timestamped video transcript follows in the user's message. For video questions, answer only from that transcript, cite timestamps where possible, say when it does not contain the answer, and do not invent details." else ""
-                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 600 words.$videoInstruction Supplied app context: $context"
-                    val userPrompt = if (videoTranscript.isNotBlank()) "$question\n\nTIMESTAMPED VIDEO TRANSCRIPT (caption source):\n$videoTranscript" else question
-                    val ctxSize = if (videoTranscript.isNotBlank()) 4096 else 1536
+                    val videoInstruction = if (videoTranscript.isNotBlank()) " A timestamped video transcript is provided below. For video questions, answer only from that transcript, cite timestamps where possible, say when it does not contain the answer, and do not invent details." else ""
+                    val transcriptNote = if (videoTranscript.isNotBlank()) "\nTIMESTAMPED VIDEO TRANSCRIPT:\n${videoTranscript.take(4000)}" else ""
+                    val systemPrompt = "You are Shinobu, a warm, concise study companion. Answer directly and accurately, explain study reasoning clearly, and use only the supplied timetable and study stats. Never claim to observe attention or device behavior. If uncertain, say so. Keep the answer under 600 words.$videoInstruction Supplied app context: $context$transcriptNote"
+                    val userPrompt = if (videoTranscript.isNotBlank() && historySnapshot.isEmpty()) "$question\n\nTIMESTAMPED VIDEO TRANSCRIPT (caption source):\n$videoTranscript" else question
+                    val ctxSize = if (videoTranscript.isNotBlank() || historySnapshot.size >= 4) 4096 else 1536
                     answer = OllamaLocal.chatStream(
                         prefs.getString("ollama_base_url", "").orEmpty(),
                         prefs.getString("ollama_model", "").orEmpty(),
@@ -242,14 +302,18 @@ class ShinobuChatActivity : Activity() {
                         userPrompt,
                         numPredict = 900,
                         numCtx = ctxSize,
-                        keepAlive = "30m"
+                        keepAlive = "30m",
+                        history = historySnapshot,
+                        onConnection = { conn -> activeConnection = conn; connection = conn }
                     ) { partial ->
+                        streamText.setLength(0)
+                        streamText.append(partial)
                         val now = System.currentTimeMillis()
                         if (now - lastUiUpdate >= 80L) {
                             lastUiUpdate = now
                             runOnUiThread {
                                 val bubble = streamBubble ?: addMessage("Shinobu", partial).also { streamBubble = it }
-                                bubble.text = "Shinobu\n$partial"
+                                bubble.text = renderBubbleText("Shinobu", partial)
                                 if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
                             }
                         }
@@ -275,22 +339,46 @@ class ShinobuChatActivity : Activity() {
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     }
                     connection = conn
+                    activeConnection = conn
                     conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                     if (conn.responseCode in 200..299) {
                         answer = JSONObject(conn.inputStream.bufferedReader().use { it.readText().take(100_000) }).optString("reply").take(5000).ifBlank { null }
                     } else throw IllegalStateException("AI backend returned HTTP ${conn.responseCode}.")
                 }
             } catch (e: Exception) {
-                statusText = if (getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false))
-                    "Could not reach Ollama. Check that your laptop and phone share Wi-Fi, Ollama is running, and the laptop firewall allows private-network access on port 11434. (${e.message ?: "connection failed"})"
-                else e.message ?: "Could not reach your AI backend."
+                if (!cancelledByUser) {
+                    statusText = if (getSharedPreferences("companion", MODE_PRIVATE).getBoolean("ollama_enabled", false))
+                        "Could not reach Ollama. Check that your laptop and phone share Wi-Fi, Ollama is running, and the laptop firewall allows private-network access on port 11434. (${e.message ?: "connection failed"})"
+                    else e.message ?: "Could not reach your AI backend."
+                }
             }
-            finally { connection?.disconnect() }
+            finally {
+                activeConnection = null
+                try { connection?.disconnect() } catch (_: Exception) { }
+            }
             runOnUiThread {
+                setSending(false)
                 val reply = answer
-                if (reply != null) {
+                if (cancelledByUser) {
+                    val partial = streamText.toString().trim()
+                    if (partial.isNotEmpty()) {
+                        synchronized(chatHistory) {
+                            chatHistory.add("user" to question)
+                            chatHistory.add("assistant" to partial)
+                            trimHistory()
+                        }
+                        val bubble = streamBubble
+                        if (bubble != null) bubble.text = renderBubbleText("Shinobu", "$partial\n\n[stopped]")
+                    }
+                    status.text = "Generation stopped."
+                } else if (reply != null) {
+                    synchronized(chatHistory) {
+                        chatHistory.add("user" to question)
+                        chatHistory.add("assistant" to reply)
+                        trimHistory()
+                    }
                     val bubble = streamBubble
-                    if (bubble != null) bubble.text = "Shinobu\n$reply" else addMessage("Shinobu", reply)
+                    if (bubble != null) bubble.text = renderBubbleText("Shinobu", reply) else addMessage("Shinobu", reply)
                     if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
                     status.text = when {
                         offlineAnswer -> "Offline study guide · no AI backend request was made."
@@ -334,9 +422,11 @@ class ShinobuChatActivity : Activity() {
     }
 
     private fun speak(text: String) {
+        if (voiceMuted) return
         if (ttsReady) {
             val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1000)
-            tts?.speak(text.take(maxLen), TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
+            val spoken = text.replace(Regex("[*`#_>]+"), " ").replace(Regex("\\s+"), " ").trim().take(maxLen)
+            tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "shinobu-reply")
         } else status.text = "Answer ready. Text-to-speech is unavailable on this device."
     }
 
@@ -369,12 +459,100 @@ class ShinobuChatActivity : Activity() {
 
     private fun addMessage(who: String, text: String): TextView {
         val bubble = TextView(this).apply {
-            this.text = "$who\n$text"; setTextColor(Color.WHITE); textSize = 15f
+            this.text = renderBubbleText(who, text); setTextColor(Color.WHITE); textSize = 15f
+            setTextIsSelectable(true)
             setPadding(dp(12), dp(9), dp(12), dp(9)); background = rounded(if (who == "You") 0xFF463553.toInt() else 0xFF2A2432.toInt(), 14, 0xFF695578.toInt())
         }
         transcript.addView(bubble, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (::scroll.isInitialized) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         return bubble
+    }
+
+    private fun renderBubbleText(who: String, body: String): CharSequence {
+        val out = SpannableStringBuilder()
+        val headerStart = 0
+        out.append(who).append('\n')
+        out.setSpan(StyleSpan(Typeface.BOLD), headerStart, who.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (who == "You") {
+            out.append(body)
+            return out
+        }
+        var inCode = false
+        val lines = body.split('\n')
+        for ((idx, raw) in lines.withIndex()) {
+            val line = raw.trimEnd()
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("```")) {
+                inCode = !inCode
+                continue
+            }
+            if (inCode) {
+                val start = out.length
+                out.append(line)
+                out.setSpan(TypefaceSpan("monospace"), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                out.setSpan(RelativeSizeSpan(0.92f), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else {
+                when {
+                    trimmed.startsWith("### ") -> appendInlineMarkdown(out, trimmed.removePrefix("### "), 1.08f, true)
+                    trimmed.startsWith("## ") -> appendInlineMarkdown(out, trimmed.removePrefix("## "), 1.15f, true)
+                    trimmed.startsWith("# ") -> appendInlineMarkdown(out, trimmed.removePrefix("# "), 1.22f, true)
+                    trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
+                        out.append("  • ")
+                        appendInlineMarkdown(out, trimmed.drop(2), 1f, false)
+                    }
+                    else -> appendInlineMarkdown(out, line, 1f, false)
+                }
+            }
+            if (idx != lines.lastIndex) out.append('\n')
+        }
+        return out
+    }
+
+    private fun appendInlineMarkdown(out: SpannableStringBuilder, text: String, scale: Float, heading: Boolean) {
+        val start = out.length
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            when {
+                text.startsWith("**", i) -> {
+                    val end = text.indexOf("**", i + 2)
+                    if (end > i + 1) {
+                        val s = out.length
+                        out.append(text, i + 2, end)
+                        out.setSpan(StyleSpan(Typeface.BOLD), s, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = end + 2
+                    } else { out.append("**"); i += 2 }
+                }
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
+                    if (end > i) {
+                        val s = out.length
+                        out.append(text, i + 1, end)
+                        out.setSpan(TypefaceSpan("monospace"), s, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = end + 1
+                    } else { out.append('`'); i++ }
+                }
+                text[i] == '*' && i + 1 < n && text[i + 1] != ' ' -> {
+                    val end = text.indexOf('*', i + 1)
+                    if (end > i) {
+                        val s = out.length
+                        out.append(text, i + 1, end)
+                        out.setSpan(StyleSpan(Typeface.ITALIC), s, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        i = end + 1
+                    } else { out.append('*'); i++ }
+                }
+                else -> {
+                    var j = i
+                    while (j < n && text[j] != '*' && text[j] != '`') j++
+                    out.append(text, i, j)
+                    i = j
+                }
+            }
+        }
+        if (heading && out.length > start) {
+            out.setSpan(RelativeSizeSpan(scale), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            out.setSpan(StyleSpan(Typeface.BOLD), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
     }
 
     private fun companionStats(): JSONObject {
@@ -401,6 +579,9 @@ class ShinobuChatActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        val conn = activeConnection
+        activeConnection = null
+        if (conn != null) Thread { try { conn.disconnect() } catch (_: Exception) { } }.apply { isDaemon = true; start() }
         tts?.stop(); tts?.shutdown(); lipTask?.let { lipHandler.removeCallbacks(it) }
         super.onDestroy()
     }

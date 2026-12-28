@@ -206,8 +206,21 @@ class JeeDiagnosisActivity : Activity() {
                 Thread {
                     try {
                         val system = "You are Shinobu, a concise and careful study tutor. Explain the question and a clear solving method step by step. If OCR text is incomplete or ambiguous, state what is unclear and do not invent missing values. Do not assume an answer key."
+                        var lastUiUpdate = 0L
                         val reply = if (useOllama) {
-                            OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), system, prompt)
+                            OllamaLocal.chatStream(
+                                prefs.getString("ollama_base_url", "").orEmpty(),
+                                prefs.getString("ollama_model", "").orEmpty(),
+                                system,
+                                prompt,
+                                numPredict = 600
+                            ) { partial ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiUpdate >= 80L) {
+                                    lastUiUpdate = now
+                                    runOnUiThread { status.text = "SHINOBU · SCAN EXPLANATION\n\n$partial" }
+                                }
+                            }
                         } else {
                             val body = JSONObject().put("message", prompt).put("context", JSONObject().put("task", system).put("source", "student-confirmed on-device OCR scan"))
                             val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {

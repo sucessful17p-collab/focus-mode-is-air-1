@@ -406,7 +406,8 @@ class FocusAccessibilityService : AccessibilityService() {
                 if (useOllama) {
                     val system = "You are Shinobu, a concise study guide. $prompt Use only this app data and never claim to observe the student: $context"
                     reply = OllamaLocal.chat(prefs.getString("ollama_base_url", "").orEmpty(), prefs.getString("ollama_model", "").orEmpty(), system,
-                        selfReport ?: "Check in with me about my current study task: $taskText").take(300)
+                        selfReport ?: "Check in with me about my current study task: $taskText",
+                        numPredict = 100).take(300)
                 } else {
                     val url = URL(endpoint)
                     if (url.protocol != "https") throw IllegalArgumentException("HTTPS required")
