@@ -845,6 +845,12 @@ class FocusAccessibilityService : AccessibilityService() {
             event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED) return
         val pkg = event.packageName?.toString() ?: return
         val now = System.currentTimeMillis()
+        if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) {
+            dismissCard()
+            removeGuideViews()
+            if (pkg != packageName) lastPackage = pkg
+            return
+        }
         updateGuideForForeground(pkg)
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && (pkg == launcherPackage || pkg == "com.android.systemui")) {
             pendingUserAppClickUntil = now + 12_000L
@@ -1198,6 +1204,7 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun showFullScreenReminderVideo(assetName: String, heading: String, message: String) {
+        if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) return
         val who = when (assetName) {
             "kanao_shorts.mp4" -> "kanao"
             "shinobu_video.mp4" -> "shinobu"
