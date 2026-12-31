@@ -44,6 +44,7 @@ class FocusAccessibilityService : AccessibilityService() {
         const val ACTION_SESSION_CHANGED = "com.studyguard.focus.SESSION_CHANGED"
         const val ACTION_COMPANION_SETTINGS = "com.studyguard.focus.COMPANION_SETTINGS"
         const val ACTION_COMPANION_CALL = "com.studyguard.focus.COMPANION_CALL"
+        const val ACTION_CALL_SCREEN_CHANGED = "com.studyguard.focus.CALL_SCREEN_CHANGED"
     }
     private data class Reminder(val name: String, val message: String, val imageUrl: String, val emoji: String, val tint: Int)
     private val handler = Handler(Looper.getMainLooper())
@@ -146,8 +147,18 @@ class FocusAccessibilityService : AccessibilityService() {
                     scheduleCompanionCheck()
                 }
                 ACTION_COMPANION_CALL -> {
+                    if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) return
                     val task = intent.getStringExtra("task")?.take(160)?.takeIf { it.isNotBlank() } ?: currentTimetableTask()
                     showCompanionCall(task, true)
+                }
+                ACTION_CALL_SCREEN_CHANGED -> {
+                    if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) {
+                        dismissCard(); removeGuideViews()
+                    } else {
+                        val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+                        if (foreground != null) updateGuideForForeground(foreground)
+                        scheduleCompanionCheck()
+                    }
                 }
                 PoneglyphGateActivity.ACTION_GATE_HOME -> {
                     performGlobalAction(GLOBAL_ACTION_HOME)
@@ -169,6 +180,7 @@ class FocusAccessibilityService : AccessibilityService() {
             addAction(ACTION_SESSION_CHANGED)
             addAction(ACTION_COMPANION_SETTINGS)
             addAction(ACTION_COMPANION_CALL)
+            addAction(ACTION_CALL_SCREEN_CHANGED)
             addAction(PoneglyphGateActivity.ACTION_GATE_HOME)
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -191,11 +203,15 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun scheduleCompanionCheck() {
         companionScheduleTask?.let { handler.removeCallbacks(it) }
         companionScheduleTask = null
-        if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) return
+        if (!getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false) ||
+            getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) return
         val task = object : Runnable {
             override fun run() {
                 val prefs = getSharedPreferences("companion", MODE_PRIVATE)
                 if (!prefs.getBoolean("enabled", false)) { companionScheduleTask = null; return }
+                if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) {
+                    companionScheduleTask = this; handler.postDelayed(this, 15_000L); return
+                }
                 val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
                 val safeForeground = foreground != null && foreground != packageName && foreground != "com.google.android.youtube" &&
                     foreground != "com.google.android.youtube.tv" && foreground !in ignored && foreground !in whatsapp
@@ -255,6 +271,7 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun showCompanionCall(taskText: String, manual: Boolean) {
+        if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) return
         if (!manual && !getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)) return
         val foreground = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
         val studyScreenOpen = getSharedPreferences("focus", MODE_PRIVATE).getBoolean("study_screen_active", false)
@@ -459,6 +476,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun updateGuideForForeground(pkg: String) {
+        if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) { removeGuideViews(); return }
         val enabled = getSharedPreferences("companion", MODE_PRIVATE).getBoolean("enabled", false)
         if (!enabled) { removeGuideViews(); return }
         val focus = getSharedPreferences("focus", MODE_PRIVATE)

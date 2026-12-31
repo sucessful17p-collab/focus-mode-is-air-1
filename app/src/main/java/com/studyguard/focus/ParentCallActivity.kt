@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -27,6 +28,7 @@ class ParentCallActivity : Activity() {
         val parsed = Uri.parse(url)
         if (parsed.scheme != "https" || parsed.host == null || parsed.path != "/parent/call.html" || parsed.userInfo != null) { finish(); return }
         origin = parsed
+        setCallScreenActive(true)
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.allowFileAccess = false
@@ -48,7 +50,7 @@ class ParentCallActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
-                    if (!sameOrigin(request.origin)) { request.deny(); return@runOnUiThread }
+                    if (!sameOrigin(request.origin)) { request.deny(); showCallToast("Camera and microphone were requested by an unexpected site."); return@runOnUiThread }
                     val resources = request.resources.filter { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }.toTypedArray()
                     if (resources.isEmpty()) { request.deny(); return@runOnUiThread }
                     val permissions = resources.map { if (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE) Manifest.permission.RECORD_AUDIO else Manifest.permission.CAMERA }
@@ -69,7 +71,17 @@ class ParentCallActivity : Activity() {
         web.loadUrl(url)
     }
 
-    private fun sameOrigin(uri: Uri): Boolean = uri.scheme == "https" && uri.host.equals(origin.host, true) && uri.port == origin.port
+    private fun effectivePort(uri: Uri): Int = if (uri.port >= 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+    private fun sameOrigin(uri: Uri): Boolean = uri.scheme.equals(origin.scheme, true) && uri.host.equals(origin.host, true) && effectivePort(uri) == effectivePort(origin)
+
+    private fun setCallScreenActive(active: Boolean) {
+        getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("parent_call_screen_active", active).commit()
+        sendBroadcast(Intent(FocusAccessibilityService.ACTION_CALL_SCREEN_CHANGED).setPackage(packageName))
+    }
+
+    private fun showCallToast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+    }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -79,7 +91,10 @@ class ParentCallActivity : Activity() {
         val allowed = requested.filter {
             checkSelfPermission(if (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE) Manifest.permission.RECORD_AUDIO else Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         }.toTypedArray()
-        if (allowed.isEmpty()) request.deny() else request.grant(allowed)
+        if (allowed.isEmpty()) {
+            request.deny()
+            showCallToast("Allow StudyGuard camera and microphone access in Android app permissions, then retry the call.")
+        } else request.grant(allowed)
     }
 
     @Deprecated("Legacy back navigation")
@@ -99,6 +114,7 @@ class ParentCallActivity : Activity() {
     override fun onDestroy() {
         pending?.deny(); pending = null
         if (::web.isInitialized) { web.loadUrl("about:blank"); web.removeAllViews(); web.destroy() }
+        setCallScreenActive(false)
         super.onDestroy()
     }
 }

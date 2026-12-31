@@ -68,7 +68,19 @@ el('join').onclick = async () => {
     status(role === 'parent' ? 'Waiting for student to join…' : 'Connecting…');
     if (role === 'parent') { await pc.setLocalDescription(await pc.createOffer()); await sendDescription(); }
     timer = setInterval(poll, 2000); await poll();
-  } catch (error) { stopLocal(); status(`Could not join: ${error.message}. Check camera and microphone permissions.`); }
+  } catch (error) {
+    stopLocal();
+    // A failed permission/device attempt should be retryable after the user
+    // releases the microphone or changes the Android permission/privacy toggle.
+    closed = false;
+    el('join').disabled = false;
+    const detail = String(error?.name || '') === 'NotReadableError' || /audio source|device.*busy|could not start/i.test(String(error?.message || ''))
+      ? 'Android could not start the microphone. Close other apps using it, check the microphone privacy toggle, then retry.'
+      : String(error?.name || '') === 'NotAllowedError'
+        ? 'Camera or microphone access was denied. Allow both for StudyGuard in Android settings, then retry.'
+        : error.message;
+    status(`Could not join: ${detail}`);
+  }
 };
 el('mute').onclick = () => { if (!stream) return; const track = stream.getAudioTracks()[0]; track.enabled = !track.enabled; el('mute').textContent = track.enabled ? 'Mute microphone' : 'Unmute microphone'; };
 el('camera').onclick = () => { if (!stream) return; const track = stream.getVideoTracks()[0]; track.enabled = !track.enabled; el('camera').textContent = track.enabled ? 'Turn camera off' : 'Turn camera on'; };
