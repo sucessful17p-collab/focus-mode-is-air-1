@@ -49,6 +49,7 @@ class ShinobuChatActivity : Activity() {
     private lateinit var mouth: View
     private lateinit var portrait: ImageView
     private lateinit var avatar: FrameLayout
+    private var shinobuAvatar: ShinobuAvatarView? = null
     private lateinit var sendButton: Button
     private lateinit var stopButton: Button
     private lateinit var muteButton: Button
@@ -119,15 +120,11 @@ class ShinobuChatActivity : Activity() {
             background = rounded(0xFF251D31.toInt(), 22, 0xFFD5A7F3.toInt())
             clipToOutline = true
         }
-        portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu, your study companion" }
-        try { assets.open("companion_shinobu.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
-        avatar.addView(portrait, FrameLayout.LayoutParams(-1, -1))
-        mouth = View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFC45C85.toInt()) }
-            alpha = 0.12f
-        }
-        avatar.addView(mouth, FrameLayout.LayoutParams(dp(18), dp(5), Gravity.TOP or Gravity.LEFT))
-        avatar.post { positionMouth() }
+        val layered = ShinobuAvatarView(this, ImageView.ScaleType.FIT_CENTER)
+        shinobuAvatar = layered
+        avatar.addView(layered, FrameLayout.LayoutParams(-1, -1))
+        portrait = ImageView(this).apply { visibility = View.GONE }
+        mouth = View(this).apply { visibility = View.GONE }
         root.addView(avatar, LinearLayout.LayoutParams(-1, 0, 4f).apply { bottomMargin = dp(12) })
 
         scroll = ScrollView(this).apply { isFillViewport = true; background = rounded(0xCC17141E.toInt(), 18, 0x665C4967) }
@@ -272,6 +269,7 @@ class ShinobuChatActivity : Activity() {
         val conn = activeConnection
         activeConnection = null
         Thread { try { conn?.disconnect() } catch (_: Exception) { } }.apply { isDaemon = true; start() }
+        LipSyncEngine.stop()
         tts?.stop()
         stopLips()
         status.text = "Stopped."
@@ -280,6 +278,7 @@ class ShinobuChatActivity : Activity() {
     private fun toggleMute() {
         voiceMuted = !voiceMuted
         if (voiceMuted) {
+            LipSyncEngine.stop()
             tts?.stop()
             stopLips()
         }
@@ -488,19 +487,22 @@ class ShinobuChatActivity : Activity() {
 
     private fun speak(text: String) {
         if (voiceMuted) return
-        if (ttsReady) {
+        val activeTts = tts
+        if (ttsReady && activeTts != null) {
             val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1000)
             val clean = formatMathUnicode(text)
                 .replace(Regex("[*`#_>]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
                 .take(maxLen)
-            val sentences = clean.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
-            if (sentences.isEmpty()) return
-            sentences.forEachIndexed { idx, sentence ->
-                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                tts?.speak(sentence, mode, null, "shinobu-reply")
-            }
+            if (clean.isBlank()) return
+            LipSyncEngine.speakWithLipSync(
+                this,
+                activeTts,
+                clean,
+                onMouth = { open -> runOnUiThread { shinobuAvatar?.setMouthOpenness(open) } },
+                onState = { talking -> runOnUiThread { shinobuAvatar?.setTalking(talking) } }
+            )
         } else status.text = "Answer ready. Text-to-speech is unavailable on this device."
     }
 
@@ -676,6 +678,7 @@ class ShinobuChatActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        LipSyncEngine.stop()
         val conn = activeConnection
         activeConnection = null
         if (conn != null) Thread { try { conn.disconnect() } catch (_: Exception) { } }.apply { isDaemon = true; start() }

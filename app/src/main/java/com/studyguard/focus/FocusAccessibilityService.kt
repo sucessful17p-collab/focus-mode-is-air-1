@@ -299,8 +299,9 @@ class FocusAccessibilityService : AccessibilityService() {
             gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(-1, dp(42)))
         val portraitFrame = FrameLayout(this).apply { background = rounded(0xFF251D31.toInt(), 200, 0xFFD5A7F3.toInt()) }
-        val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Shinobu study companion" }
-        try { assets.open("companion_shinobu.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
+        val portrait = ShinobuAvatarView(this, ImageView.ScaleType.FIT_CENTER).apply {
+            contentDescription = "Shinobu study companion"
+        }
         val screenHeightDp = (resources.displayMetrics.heightPixels / resources.displayMetrics.density).toInt()
         val imageHeight = dp(386).coerceAtMost(dp((screenHeightDp * 0.39f).toInt())).coerceAtLeast(dp(220))
         val imageWidth = (imageHeight * 0.756f).toInt().coerceAtMost(resources.displayMetrics.widthPixels - dp(44))
@@ -517,9 +518,10 @@ class FocusAccessibilityService : AccessibilityService() {
             elevation = dp(8).toFloat()
             contentDescription = "Shinobu study guide. Tap to see your study stats and options."
         }
-        val portrait = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; contentDescription = "Shinobu" }
-        try { assets.open("companion_shinobu_guide.png").use { portrait.setImageBitmap(BitmapFactory.decodeStream(it)) } } catch (_: Exception) { }
-        portrait.clipToOutline = true
+        val portrait = ShinobuAvatarView(this, ImageView.ScaleType.CENTER_CROP).apply {
+            contentDescription = "Shinobu"
+            clipToOutline = true
+        }
         bubble.addView(portrait, FrameLayout.LayoutParams(imageSize, imageSize))
         val lips = View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFC45C85.toInt()) }
