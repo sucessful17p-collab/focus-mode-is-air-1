@@ -117,7 +117,10 @@ class FocusAccessibilityService : AccessibilityService() {
                         scheduleSessionExpiry()
                     }
                 }
-                Intent.ACTION_USER_PRESENT -> showPendingLockReminder()
+                Intent.ACTION_USER_PRESENT -> {
+                    DistractionDetector.recordUnlock(this@FocusAccessibilityService)
+                    showPendingLockReminder()
+                }
                 ACTION_SESSION_CHANGED -> {
                     closeTrackedApp()
                     scheduleSessionExpiry()
@@ -886,9 +889,13 @@ class FocusAccessibilityService : AccessibilityService() {
             val shortsPlayer = "shorts_player" in labels || "shorts_player" in sourceId ||
                 ("shorts" in sourceId && ("player" in sourceId || "view" in sourceId || "container" in sourceId)) ||
                 ("reel" in sourceId && ("player" in sourceId || "view" in sourceId))
+            val studyOnlyYt = prefs.getBoolean("study_only_youtube", true)
             val reminder = when {
                 shortsPlayer -> "kanao"
-                looksLikeVideo(labels) -> "kanao"
+                looksLikeVideo(labels) -> {
+                    if (studyOnlyYt && isStudyOrMotivationalVideo(labels)) return
+                    "kanao"
+                }
                 else -> return
             }
             maybeShow(reminder, now)
@@ -901,12 +908,18 @@ class FocusAccessibilityService : AccessibilityService() {
         val prefs = getSharedPreferences("focus", MODE_PRIVATE)
         if (!prefs.getBoolean("monitoring", false)) return
         val strict = prefs.getBoolean("strict_blocking", false)
+        val labelsHint = try { visibleLabels(rootInActiveWindow).take(200) } catch (_: Exception) { "" }
+        val appLabel = DistractionDetector.classifyApp(pkg, labelsHint, true)
+        DistractionDetector.recordLabeledSwitch(this, pkg, appLabel)
+        if (appLabel == DistractionDetector.AppLabel.AMBIGUOUS) {
+            Thread { DistractionDetector.requestAmbiguousSecondOpinion(this, pkg, labelsHint) }.apply { isDaemon = true; start() }
+        }
         trackApp(pkg, now, strict && pkg !in ignored && pkg !in whatsapp && pkg != packageName && pkg != launcherPackage)
         if (pkg in whatsapp || pkg == packageName || pkg in ignored || pkg == launcherPackage || (youtube && !strict)) {
             if (pkg != launcherPackage) pendingUserAppClickUntil = 0L
             return
         }
-        if (!strict && now > pendingUserAppClickUntil) return
+        if (lastReminder == "other_app" && now - lastShownAt < cooldownMs && !strict) return
         pendingUserAppClickUntil = 0L
         recordInterruptionDebt(now)
         showOtherAppReminder()
@@ -930,6 +943,7 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun showOtherAppReminder() {
+        if (getSharedPreferences("focus", MODE_PRIVATE).getBoolean("parent_call_screen_active", false)) return
         if (card != null) return
         val companionPrefs = getSharedPreferences("companion", MODE_PRIVATE)
         val focusPrefs = getSharedPreferences("focus", MODE_PRIVATE)
@@ -1070,6 +1084,28 @@ class FocusAccessibilityService : AccessibilityService() {
         try { attachCardOverlay(panel, params) }
         catch (_: Exception) { card = null; currentWho = null }
         cardTimeout = Runnable { dismissCard() }.also { handler.postDelayed(it, 120_000L) }
+    }
+
+    private fun isStudyOrMotivationalVideo(labels: String): Boolean {
+        val blocked = listOf(
+            "shorts", "meme", "prank", "roast", "reaction", "vlog", "gaming",
+            "gameplay", "highlights", "trailer", "comedy", "gossip", "unboxing"
+        )
+        if (blocked.any { it in labels }) return false
+        val allowed = listOf(
+            "study", "lecture", "class", "chapter", "physics", "chemistry", "math",
+            "calculus", "algebra", "organic", "biology", "jee", "neet", "sat", "upsc",
+            "gate", "suneung", "exam", "revision", "notes", "ncert", "solution",
+            "derivation", "tutorial", "course", "coding", "programming", "algorithm",
+            "science", "history", "economics", "motivat", "inspir", "discipline",
+            "mindset", "speech", "ted", "lofi", "lo-fi", "focus music", "study music",
+            "instrumental", "ambient", "pomodoro", "binaural", "classical", "workout",
+            "gym", "anime ost", "epic music", "motivational song", "study with me"
+        )
+        if (allowed.any { it in labels }) return true
+        val taskWords = currentTimetableTask().lowercase(Locale.ROOT)
+            .split(Regex("\\W+")).filter { it.length >= 4 }
+        return taskWords.any { it in labels }
     }
 
     private fun looksLikeVideo(labels: String): Boolean {
@@ -1216,7 +1252,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val personalFile = PersonalReminders.file(this, who)
         val personal = PersonalReminders.settings(this, who)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val video = VideoView(this)
+        val video = VideoView(this).apply { setZOrderMediaOverlay(true) }
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
 
         val headline = TextView(this).apply {
@@ -1266,6 +1302,33 @@ class FocusAccessibilityService : AccessibilityService() {
             background = rounded(0xDD10131B.toInt(), 22, 0x99FFFFFF.toInt())
         }
         controls.addView(backToStudy, LinearLayout.LayoutParams(-1, 56).apply { bottomMargin = 8 })
+        if (assetName == "kanao_shorts.mp4") {
+            val openStudyYt = Button(this).apply {
+                text = "Open Study / Motivational Videos"
+                isAllCaps = false
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                background = rounded(0xFF3A2A52.toInt(), 18, 0xFFB892E6.toInt())
+                setOnClickListener {
+                    dismissCard()
+                    try {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=study+with+me+motivational+music"))
+                                .setPackage("com.google.android.youtube")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=study+with+me+motivational+music"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Exception) { }
+                    }
+                }
+            }
+            controls.addView(openStudyYt, LinearLayout.LayoutParams(-1, 52).apply { bottomMargin = 8 })
+        }
         if (assetName == "other_app_reminder.mp4") {
             val emergencyPanel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE
@@ -1315,7 +1378,9 @@ class FocusAccessibilityService : AccessibilityService() {
             cardTimeout = timeout
             handler.postDelayed(timeout, 120_000L)
             val file = personalFile ?: java.io.File(cacheDir, assetName)
-            if (personalFile == null && !file.exists()) assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            if (personalFile == null && (!file.exists() || file.length() <= 0L)) {
+                assets.open(assetName).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            }
             video.setVideoURI(Uri.fromFile(file))
             video.setOnPreparedListener { player ->
                 if (android.os.Build.VERSION.SDK_INT >= 23) {
@@ -1330,7 +1395,11 @@ class FocusAccessibilityService : AccessibilityService() {
             }
             if (personalFile != null) video.setOnCompletionListener { dismissCard() }
             else if (assetName == "other_app_reminder.mp4") video.setOnCompletionListener { video.pause() }
-            video.setOnErrorListener { _, _, _ -> true }
+            video.setOnErrorListener { _, _, _ ->
+                quote.text = if (assetName == "other_app_reminder.mp4") "Return to your study session when you’re ready." else "You know that if you play, you play to win. Why distract yourself?"
+                quote.visibility = View.VISIBLE
+                true
+            }
         } catch (_: Exception) {
             quote.text = if (assetName == "other_app_reminder.mp4") "This reminder clip could not be played. Return to your study session when you’re ready." else "You know that if you play, you play to win. Why distract yourself?\n\nThe video could not be played on this device."
             quote.visibility = View.VISIBLE

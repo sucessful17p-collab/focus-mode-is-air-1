@@ -124,6 +124,24 @@ if(window.Android&&Android.openSuneungMode){
     dSel.onchange=()=>{Android.setFocusDebtCost&&Android.setFocusDebtCost(Number(dSel.value));drawLedger()};
     drawLedger();
   }
+  if(Android.isStudyOnlyYoutubeEnabled){
+    const ytCard=document.getElementById('strictMode').closest('.card');
+    const lbl=document.createElement('label');lbl.className='consent';
+    lbl.innerHTML='<input type="checkbox" id="studyOnlyYt"><span>During focus mode, block distracting YouTube videos &amp; Shorts, and only allow study lectures, current timetable topics, or motivational/focus music.</span>';
+    ytCard.appendChild(lbl);
+    const cb=document.getElementById('studyOnlyYt');
+    cb.checked=!!Android.isStudyOnlyYoutubeEnabled();
+    cb.onchange=()=>Android.setStudyOnlyYoutubeEnabled&&Android.setStudyOnlyYoutubeEnabled(cb.checked);
+  }
+  if(Android.getDistractionMetrics){
+    const detSec=document.createElement('section');detSec.className='section';
+    detSec.innerHTML='<div class="secthead"><h2>Distraction Pattern &amp; App Labeling</h2><small>offline rules + ensemble score + AI</small></div><div class="card"><p class="tiny" id="distractionSummary">Loading focus score…</p><button class="open" id="aiInsightBtn">Get AI Focus Insight</button><p class="tiny" id="aiInsightText"></p></div>';
+    document.getElementById('strictMode').closest('section').before(detSec);
+    const dSum=document.getElementById('distractionSummary'),aBtn=document.getElementById('aiInsightBtn'),aTxt=document.getElementById('aiInsightText');
+    try{const m=JSON.parse(Android.getDistractionMetrics());dSum.textContent=m.summary+(m.usage_stats?' (UsageStats active)':'')}catch(_){}
+    window.onFocusInsightLoaded=(txt)=>{aBtn.disabled=false;aTxt.textContent=txt};
+    aBtn.onclick=()=>{aBtn.disabled=true;aTxt.textContent='Analyzing patterns…';Android.refreshFocusInsight&&Android.refreshFocusInsight()};
+  }
 }
 window.setStrictMode=function(enabled){
   if(window.Android&&Android.setStrictBlocking&&Android.setStrictBlocking(enabled)===false){

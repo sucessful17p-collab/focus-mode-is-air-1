@@ -290,6 +290,29 @@ class MainActivity : Activity() {
             getSharedPreferences("analytics", MODE_PRIVATE).edit()
                 .putInt("debt_cost_minutes", minutes.coerceIn(5, 30)).apply()
         }
+        @JavascriptInterface fun isStudyOnlyYoutubeEnabled(): Boolean =
+            getSharedPreferences("focus", MODE_PRIVATE).getBoolean("study_only_youtube", true)
+        @JavascriptInterface fun setStudyOnlyYoutubeEnabled(enabled: Boolean) {
+            getSharedPreferences("focus", MODE_PRIVATE).edit().putBoolean("study_only_youtube", enabled).apply()
+        }
+        @JavascriptInterface fun getDistractionMetrics(): String {
+            val m = DistractionDetector.computeFocusMetrics(this@MainActivity)
+            return JSONObject().put("focus_score", m.focusScore)
+                .put("risk_pct", m.distractionRiskPct)
+                .put("risk_level", m.riskLevel)
+                .put("hops", m.appSwitchesToday)
+                .put("unlocks", m.unlocksToday)
+                .put("usage_stats", m.usageStatsAvailable)
+                .put("summary", m.summaryLine).toString()
+        }
+        @JavascriptInterface fun refreshFocusInsight() {
+            Thread {
+                val insight = DistractionDetector.generateAiInsight(this@MainActivity)
+                runOnUiThread {
+                    web.evaluateJavascript("window.onFocusInsightLoaded && window.onFocusInsightLoaded(${JSONObject.quote(insight)})", null)
+                }
+            }.apply { name = "StudyGuard-Focus-Insight"; isDaemon = true; start() }
+        }
         @JavascriptInterface fun speakReminder(text: String) = runOnUiThread { this@MainActivity.speakReminder(text.take(180)) }
         @JavascriptInterface fun stopReminder() = runOnUiThread { speech?.stop(); pendingSpeech = null }
         @JavascriptInterface fun emergencyExit() = runOnUiThread { completeEmergencyExit() }

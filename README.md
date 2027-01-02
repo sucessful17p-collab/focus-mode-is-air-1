@@ -33,6 +33,9 @@ Enable **Poneglyph Gate** on the home screen (requires StudyGuard's accessibilit
 - A wrong answer lowers its half-life, shows the **source PDF page snippet**, and offers **Read 2 minutes in StudyGuard** (no pass). Three consecutive misses trigger Zoro's warning and return to Home (`GLOBAL_ACTION_HOME`).
 - You can also set a target exam and date to display a **D-Day countdown** (`D-30`, `D-7`, `D-Day!`).
 
+- **Distraction Pattern Detection & Context-Aware App Labeling:** `DistractionDetector` combines `UsageStatsManager` (when granted), app-hopping rate, and screen-unlock frequency into an on-device **Focus Score** (`0–100`) and distraction-risk estimate, with optional AI motivational insights. An offline rule engine labels app switches as `focused`, `distracted`, or `neutral`, and only sends `ambiguous` cases (such as YouTube or browsers during a study block) to Ollama for a second opinion.
+- **Study-Only YouTube Filter (during Focus Mode):** When focus mode is active (and strict blocking is off), `FocusAccessibilityService` checks visible YouTube video labels and blocks Shorts and distracting videos with Kanao's overlay, while allowing study lectures, your current timetable topic, and motivational/focus music (with a 1-tap **Open Study / Motivational Videos** shortcut).
+
 ## Active Learning Loops & Interruption Ledger
 
 - **Adaptive Fading Scaffold:** Automatically adapts to your `PoneglyphEngine` mastery — **Worked** (`<50%`, full 3-step solution + *"Why did Step 2 work?"*), **Faded** (`50–79%`, last step blank), or **Problem** (`≥80%`, pure retrieval).
